@@ -1008,6 +1008,20 @@ class SpecTlaTlcSmokeTest {
     }
 
     @Test
+    fun toSetInsideTransitIfAndMaxInActionLetEmitHelpers() {
+        val source = File("regression/input/spec/if-toset-action-max-tla.jul")
+        val (tlaText, _) = compileSpecTla(source, "IfToSetMax")
+        assertTrue(
+            rangeHelperUnderTlaHelpers(tlaText),
+            "toSet inside transit if must emit Range under TLA+ helpers;\n$tlaText",
+        )
+        assertTrue(
+            Regex("""(?m)^max\(\w+, \w+\) == """).containsMatchIn(tlaText),
+            "max in action-level let must emit funlib max operator;\n$tlaText",
+        )
+    }
+
+    @Test
     fun fieldVarsProjectsSoleUsedFieldToVarField() {
         val source = File("regression/input/spec/field-vars-me-url.jul")
         val (tlaText, _) = compileSpecTla(source, "FieldVarsMeUrl")
@@ -1056,6 +1070,28 @@ class SpecTlaTlcSmokeTest {
         assertFalse(
             tlaText.contains("emptyNodeInfo.url"),
             "assign to keyOwner_url must not append .url onto already-unwrapped emptyNodeInfo;\n$tlaText",
+        )
+    }
+
+    @Test
+    fun fieldVarsInitEmptyNodeProjectsIdNotStringAtom() {
+        val source = File("regression/input/spec/field-vars-init-empty-id.jul")
+        val (tlaText, _) = compileSpecTla(
+            source,
+            "FieldVarsInitEmptyId",
+            // Keep me/seen so Init fold path is exercised (unused-vars would drop them).
+            tlaOptConfig = TlaOptConfig.fromDisableTlaOptFlag("unused-vars"),
+        )
+        val initDef = tlaText.substringAfter("Init ==").substringBefore("\n\n")
+        assertTrue(
+            initDef.contains("me_id") &&
+                (initDef.contains("Node_id[emptyNode]") || initDef.contains("|-> -1")),
+            "Init me_id must project emptyNode to id (-1 / Node_id[…]), not string atom;\n$initDef",
+        )
+        assertFalse(
+            Regex("""me_id\s*=\s*\[[^\]]*\|->\s*emptyNode\s*]""").containsMatchIn(initDef) ||
+                Regex("""me_id\s*=\s*\[[^\]]*\|->\s*""\s*]""").containsMatchIn(initDef),
+            "Init must not assign opaque Node atom \"\" to me_id;\n$initDef",
         )
     }
 
@@ -1769,9 +1805,10 @@ class SpecTlaTlcSmokeTest {
                     Regex("""votedFor \\in \[NodeSet -> \[present: BOOLEAN, value: TypeOKInt]]""").containsMatchIn(tlaText)
                 ) &&
                 !tlaText.contains("votedFor \\in [NodeSet -> TypeOKInt]") &&
-                tlaText.contains("TypeOKInt == Int \\cup Nat \\cup {") &&
+                tlaText.contains("TypeOKInt == Int \\cup {") &&
+                !tlaText.contains("TypeOKInt == Int \\cup Nat \\cup {") &&
                 Regex("""\\* cfg Int[^\n]+\nTypeOKInt ==""").containsMatchIn(tlaText),
-            "votedFor should be Optional records; TypeOKInt should union Int and Nat;\n${tlaText.substringAfter("automatically generated invariants").take(2500)}",
+            "votedFor should be Optional records; TypeOKInt should be Int ∪ finite extras (no Nat);\n${tlaText.substringAfter("automatically generated invariants").take(2500)}",
         )
         assertTrue(
             !Regex("""LET nextLogIndex ==[^\n]* IN\s+LET prevLogIndex""").containsMatchIn(tlaText) &&
@@ -1903,7 +1940,8 @@ class SpecTlaTlcSmokeTest {
                         "\\* automatically generated invariants\n\n",
                 ) &&
                     tlaText.contains("\\* automatically generated invariants\n\n\\* cfg Int") &&
-                    tlaText.contains("TypeOKInt == Int \\cup Nat \\cup {") &&
+                    tlaText.contains("TypeOKInt == Int \\cup {") &&
+                    !tlaText.contains("TypeOKInt == Int \\cup Nat \\cup {") &&
                     Regex("""TypeOKInt ==[^\n]+\n\nTypeOK ==""").containsMatchIn(tlaText),
                 "TypeOKInt should sit immediately above TypeOK under automatically generated invariants;\n$tlaText",
             )

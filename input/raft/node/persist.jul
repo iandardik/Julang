@@ -1,0 +1,64 @@
+import julay.funlib.length
+import julay.funlib.parseInt
+import julay.funlib.readFile
+import julay.funlib.listOf
+import node.lib.CfgPair
+import node.lib.parseCfg
+import node.lib.persistPath
+import node.lib.decodePersistTerm
+import node.lib.decodePersistVotedFor
+import node.lib.decodePersistLog
+import node.lib.Entry
+
+/*
+ * JAR-only boot: load durable state into RaftState.
+ * start_cluster.sh seeds raft-data/node-N.state if missing.
+ */
+export static proc PersistBoot {
+    var step : String
+    var path : String
+    var raw : String
+    var term : Int
+    var vf : Int
+    var entries : List<Entry>
+
+    constructor initially(args : List<String>) {
+        transit:
+            let id : Int := parseInt(args[2])
+            let cfg : CfgPair := parseCfg(args[1], id)
+            path := persistPath(cfg.me.id)
+            raw := ""
+            term := 0
+            vf := 0
+            entries := listOf<Entry>()
+            step := "load"
+        error:
+            (length(args) ~= 2) -> "usage: RaftNode <config_file> <node_id>"
+    }
+
+    internal transition loadFile() {
+        guard: step = "load"
+        transit:
+            raw := readFile(path)
+            step := "parse"
+    }
+
+    internal transition parseFile() {
+        guard: step = "parse"
+        transit:
+            term := decodePersistTerm(raw)
+            vf := decodePersistVotedFor(raw)
+            entries := decodePersistLog(raw)
+            step := "restore"
+    }
+
+    client transition restoreDurable(term : Int, vf : Int, entries : List<Entry>) {
+        guard:
+            & step = "restore"
+            & term = this.term
+            & vf = this.vf
+            & entries = this.entries
+        transit:
+            step := "done"
+    }
+}

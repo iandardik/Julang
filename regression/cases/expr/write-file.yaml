@@ -1,0 +1,8 @@
+source: regression/input/expr/write-file.jul
+programs:
+  - name: WriteFileTest
+    run:
+      timeoutMs: 60000
+      args:
+        - "regression/output/write-file-out.txt"
+      expectStdout: regression/expected/expr-write-file.stdout

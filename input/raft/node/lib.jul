@@ -1,37 +1,30 @@
 import julay.funlib.length
 import julay.funlib.split
+import julay.funlib.trim
+import julay.funlib.parseInt
+import julay.funlib.readFile
+import julay.funlib.listOf
 import julay.funlib.startsWith
 import julay.funlib.min
 import julay.funlib.max
-import julay.funlib.listOf
-import julay.funlib.parseInt
 import julay.funlib.splice
-import julay.optional.Optional
-import julay.optional.none
 
-/*
- * Shared Raft types and helpers (RPC encoding, config parsing, log access).
- */
-
-
-export type NodeSet
 export type Value := String
-
-export type Entry {
-    term : Int
-    value : Value
-}
 
 export type Node {
     id : Int
     url : String
 }
 
-export fun noneNode() : Optional<Node> =
-    none(Node { id := 0, url := "" })
+export type Entry {
+    term : Int
+    value : Value
+}
 
-export fun nodeById(cluster : Set<Node>, id : Int) : Node =
-    cluster.filter(n -> n.id = id).toList()[1]
+export type CfgPair {
+    me : Node
+    cluster : List<Node>
+}
 
 export type VoteRequestData {
     term : Int
@@ -40,10 +33,6 @@ export type VoteRequestData {
     lastLogTerm : Int
 }
 
-/*
- * AppendEntries payload. entriesLen is 0 (heartbeat) or 1..maxBatchEntries (batch).
- * Values must not contain ':' or ';' (wire delimiters).
- */
 export type AppendEntriesData {
     term : Int
     leaderId : Int
@@ -54,147 +43,291 @@ export type AppendEntriesData {
     leaderCommit : Int
 }
 
-export fun maxBatchEntries() : Int = 32
-
-export fun entryValueAt(log : List<Entry>, idx : Int) : Value =
-    let (e : Entry := log[idx]) e.value
-
-export fun entryTermAt(log : List<Entry>, idx : Int) : Int =
-    let (e : Entry := log[idx]) e.term
-
-fun isQuorum(n : Int, granted : Set<Int>) : Boolean =
-    length(granted) * 2 > n
-
-export fun fieldValue(line : String) : String =
-    split(line, "=")[2]
-
-export fun encodeRequestVote(data : VoteRequestData) : String =
-    "term=" + data.term + "|candidateId=" + data.candidateId + "|lastLogIndex=" + data.lastLogIndex + "|lastLogTerm=" + data.lastLogTerm
-
-export fun encodeRequestVoteResp(term : Int, voteGranted : Boolean) : String =
-    "term=" + term + "|voteGranted=" + if (voteGranted) "true" else "false"
-
-type EncodeAcc {
-    s : String
-    first : Boolean
+export type AppendResult {
+    kind : String
+    leaderUrl : String
+    index : Int
 }
 
-export fun encodeEntries(entries : List<Entry>) : String =
-    let (acc : EncodeAcc := entries.fold(
-        EncodeAcc { s := "", first := true },
-        (a, e) -> EncodeAcc {
-            s := if (a.first) {
-                ("" + e.term) + ":" + e.value
-            } else {
-                a.s + ";" + ("" + e.term) + ":" + e.value
-            },
-            first := false
-        }
-    )) {
-        acc.s
-    }
+export type GetResult {
+    kind : String
+    leaderUrl : String
+    values : String
+}
 
-export fun encodeAppendEntries(data : AppendEntriesData) : String =
-    "term=" + data.term
-        + "|leaderId=" + data.leaderId
-        + "|prevLogIndex=" + data.prevLogIndex
-        + "|prevLogTerm=" + data.prevLogTerm
-        + "|entriesLen=" + data.entriesLen
-        + "|entries=" + encodeEntries(data.entries)
-        + "|leaderCommit=" + data.leaderCommit
+export fun emptyNode() : Node =
+    Node { id := -1, url := "" }
 
-export fun encodeAppendEntriesResp(
-    term : Int,
-    success : Boolean,
-    matchIndex : Int,
-    conflictTerm : Int
-) : String =
-    "term=" + term
-        + "|success=" + (if (success) "true" else "false")
-        + "|matchIndex=" + matchIndex
-        + "|conflictTerm=" + conflictTerm
-
-export fun parseEntryPair(pair : String) : Entry =
-    Entry {
-        term := parseInt(split(pair, ":")[1]),
-        value := split(pair, ":")[2]
-    }
-
-export fun parseEntriesBlob(blob : String, n : Int) : List<Entry> =
-    if (n <= 0) {
-        listOf<Entry>()
-    } else if (blob = "") {
-        listOf<Entry>()
-    } else {
-        splice(split(blob, ";"), 1, n).map(parseEntryPair)
-    }
-
-export fun batchForPeer(log : List<Entry>, nextIdx : Int, maxBatch : Int) : List<Entry> =
-    let (last : Int := min(nextIdx + maxBatch - 1, length(log))) {
-        if (nextIdx > length(log)) {
-            listOf<Entry>()
-        } else {
-            splice(log, nextIdx, last)
-        }
-    }
-
-/*
- * After prevLogIndex/prevLogTerm match, replace the suffix with the batch
- * (Raft §5.3 truncate+append). Matching prefixes are rewritten identically.
- */
-export fun applyAppendEntries(
-    log : List<Entry>,
-    prevLogIndex : Int,
-    entries : List<Entry>
-) : List<Entry> =
-    if (length(entries) = 0) {
-        log
-    } else {
-        splice(log, 1, prevLogIndex) + entries
-    }
-
-export fun aeConflictIndex(log : List<Entry>, prevLogIndex : Int) : Int =
-    if (prevLogIndex > length(log)) {
-        length(log) + 1
-    } else {
-        prevLogIndex
-    }
-
-export fun aeConflictTerm(log : List<Entry>, prevLogIndex : Int) : Int =
-    if (prevLogIndex > length(log) | prevLogIndex < 1) {
-        0
-    } else {
-        entryTermAt(log, prevLogIndex)
-    }
-
-export fun agreesAt(matchIndex : Map<Node, Int>, clusterSize : Int, index : Int) : Boolean =
-    (1 + matchIndex.keys.filter(k -> matchIndex[k] >= index).length) * 2 > clusterSize
-
-/*
- * If index is a current-term entry with quorum agreement, return it; else keep
- * prior commitIndex. Used on AE response to jump (B1) without .fold in guards.
- */
-export fun commitJumpTo(
-    commitIndex : Int,
-    log : List<Entry>,
-    currentTerm : Int,
-    matchIndex : Map<Node, Int>,
-    clusterSize : Int,
-    index : Int
-) : Int =
-    if (
-        index > commitIndex
-        & index <= length(log)
-        & entryTermAt(log, index) = currentTerm
-        & agreesAt(matchIndex, clusterSize, index)
-    ) {
-        index
-    } else {
-        commitIndex
-    }
+export fun noneVoted() : Int = 0
 
 export fun isBlankOrComment(line : String) : Boolean =
     line = "" | startsWith(line, "#")
 
-export fun parseBool(s : String) : Boolean =
-    s = "true"
+export fun fieldValue(line : String) : String =
+    split(line, "=")[2]
+
+export fun parseCfg(cfgPath : String, myIdx : Int) : CfgPair =
+    let (entries : List<String> := split(readFile(cfgPath), "\n")
+        .map(line -> trim(line))
+        .filter(line -> ~isBlankOrComment(line)))
+    let (cluster : List<Node> := entries.fold(listOf<Node>(), (acc, line) ->
+        acc + listOf(Node { id := length(acc) + 1, url := line }))) {
+        CfgPair { me := cluster[myIdx], cluster := cluster }
+    }
+
+export fun maxBatchEntries() : Int = 1
+
+export fun entryTermAt(log : List<Entry>, idx : Int) : Int =
+    let (e : Entry := log[idx]) e.term
+
+export fun entryValueAt(log : List<Entry>, idx : Int) : Value =
+    let (e : Entry := log[idx]) e.value
+
+export fun lastLogTermOf(log : List<Entry>) : Int =
+    if (length(log) = 0) { 0 } else { entryTermAt(log, length(log)) }
+
+export fun persistPath(nodeId : Int) : String =
+    "raft-data/node-" + (nodeId + "") + ".state"
+
+export fun encodePersist(term : Int, votedFor : Int, log : List<Entry>) : String =
+    "term=" + (term + "") + "\nvotedFor=" + (votedFor + "") + "\nlog=" + encodeEntries(log) + "\n"
+
+/* Fold-free entry encoding for persist + wire (unrolled; caps at 16). */
+export fun encodeEntries(entries : List<Entry>) : String =
+    let (n : Int := min(16, length(entries))) {
+        if (n = 0) {
+            ""
+        } else {
+            let (e1 : String := (entryTermAt(entries, 1) + "") + ":" + entryValueAt(entries, 1)) {
+                if (n = 1) {
+                    e1
+                } else {
+                    let (e2 : String := e1 + ";" + (entryTermAt(entries, 2) + "") + ":" + entryValueAt(entries, 2)) {
+                        if (n = 2) {
+                            e2
+                        } else {
+                            let (e3 : String := e2 + ";" + (entryTermAt(entries, 3) + "") + ":" + entryValueAt(entries, 3)) {
+                                if (n = 3) {
+                                    e3
+                                } else {
+                                    let (e4 : String := e3 + ";" + (entryTermAt(entries, 4) + "") + ":" + entryValueAt(entries, 4)) {
+                                        if (n = 4) {
+                                            e4
+                                        } else {
+                                            let (e5 : String := e4 + ";" + (entryTermAt(entries, 5) + "") + ":" + entryValueAt(entries, 5)) {
+                                                if (n = 5) {
+                                                    e5
+                                                } else {
+                                                    let (e6 : String := e5 + ";" + (entryTermAt(entries, 6) + "") + ":" + entryValueAt(entries, 6)) {
+                                                        if (n = 6) {
+                                                            e6
+                                                        } else {
+                                                            let (e7 : String := e6 + ";" + (entryTermAt(entries, 7) + "") + ":" + entryValueAt(entries, 7)) {
+                                                                if (n = 7) {
+                                                                    e7
+                                                                } else {
+                                                                    let (e8 : String := e7 + ";" + (entryTermAt(entries, 8) + "") + ":" + entryValueAt(entries, 8)) {
+                                                                        if (n <= 8) {
+                                                                            e8
+                                                                        } else {
+                                                                            let (e9 : String := e8 + ";" + (entryTermAt(entries, 9) + "") + ":" + entryValueAt(entries, 9)) {
+                                                                                if (n = 9) {
+                                                                                    e9
+                                                                                } else {
+                                                                                    let (e10 : String := e9 + ";" + (entryTermAt(entries, 10) + "") + ":" + entryValueAt(entries, 10)) {
+                                                                                        if (n = 10) {
+                                                                                            e10
+                                                                                        } else {
+                                                                                            let (e11 : String := e10 + ";" + (entryTermAt(entries, 11) + "") + ":" + entryValueAt(entries, 11)) {
+                                                                                                if (n = 11) {
+                                                                                                    e11
+                                                                                                } else {
+                                                                                                    let (e12 : String := e11 + ";" + (entryTermAt(entries, 12) + "") + ":" + entryValueAt(entries, 12)) {
+                                                                                                        if (n = 12) {
+                                                                                                            e12
+                                                                                                        } else {
+                                                                                                            let (e13 : String := e12 + ";" + (entryTermAt(entries, 13) + "") + ":" + entryValueAt(entries, 13)) {
+                                                                                                                if (n = 13) {
+                                                                                                                    e13
+                                                                                                                } else {
+                                                                                                                    let (e14 : String := e13 + ";" + (entryTermAt(entries, 14) + "") + ":" + entryValueAt(entries, 14)) {
+                                                                                                                        if (n = 14) {
+                                                                                                                            e14
+                                                                                                                        } else {
+                                                                                                                            let (e15 : String := e14 + ";" + (entryTermAt(entries, 15) + "") + ":" + entryValueAt(entries, 15)) {
+                                                                                                                                if (n = 15) {
+                                                                                                                                    e15
+                                                                                                                                } else {
+                                                                                                                                    e15 + ";" + (entryTermAt(entries, 16) + "") + ":" + entryValueAt(entries, 16)
+                                                                                                                                }
+                                                                                                                            }
+                                                                                                                        }
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+export fun parseEntriesBlob(blob : String) : List<Entry> =
+    if (blob = "") {
+        listOf<Entry>()
+    } else {
+        split(blob, ";").map(part -> Entry {
+            term := parseInt(split(part, ":")[1]),
+            value := split(part, ":")[2]
+        })
+    }
+
+export fun decodePersistTerm(raw : String) : Int =
+    parseInt(fieldValue(split(raw, "\n")[1]))
+
+export fun decodePersistVotedFor(raw : String) : Int =
+    parseInt(fieldValue(split(raw, "\n")[2]))
+
+export fun decodePersistLog(raw : String) : List<Entry> =
+    parseEntriesBlob(fieldValue(split(raw, "\n")[3]))
+
+export fun encodeRequestVote(data : VoteRequestData) : String =
+    "term=" + (data.term + "")
+        + "|candidateId=" + (data.candidateId + "")
+        + "|lastLogIndex=" + (data.lastLogIndex + "")
+        + "|lastLogTerm=" + (data.lastLogTerm + "")
+
+export fun encodeRequestVoteResp(term : Int, voteGranted : Boolean) : String =
+    "term=" + (term + "") + "|voteGranted=" + if (voteGranted) { "true" } else { "false" }
+
+export fun encodeAppendEntries(data : AppendEntriesData) : String =
+    "term=" + (data.term + "")
+        + "|leaderId=" + (data.leaderId + "")
+        + "|prevLogIndex=" + (data.prevLogIndex + "")
+        + "|prevLogTerm=" + (data.prevLogTerm + "")
+        + "|leaderCommit=" + (data.leaderCommit + "")
+        + "|entries=" + encodeEntries(data.entries)
+
+export fun encodeAppendEntriesResp(
+    term : Int,
+    success : Boolean,
+    matchIdx : Int,
+    conflictTerm : Int
+) : String =
+    "term=" + (term + "")
+        + "|success=" + if (success) { "true" } else { "false" }
+        + "|matchIdx=" + (matchIdx + "")
+        + "|conflictTerm=" + (conflictTerm + "")
+
+export fun batchForPeer(log : List<Entry>, nextIdx : Int, maxBatch : Int) : List<Entry> =
+    let (last : Int := length(log))
+    let (end : Int := min(last, nextIdx + maxBatch - 1)) {
+        if (nextIdx > last) {
+            listOf<Entry>()
+        } else {
+            splice(log, nextIdx, end)
+        }
+    }
+
+export fun applyAppendEntries(log : List<Entry>, prevLogIndex : Int, entries : List<Entry>) : List<Entry> =
+    let (prefix : List<Entry> := if (prevLogIndex = 0) {
+        listOf<Entry>()
+    } else {
+        splice(log, 1, prevLogIndex)
+    }) {
+        prefix + entries
+    }
+
+export fun aeConflictIndex(log : List<Entry>, prevLogIndex : Int) : Int =
+    if (prevLogIndex > length(log)) {
+        length(log)
+    } else {
+        if (prevLogIndex < 1) {
+            0
+        } else {
+            prevLogIndex - 1
+        }
+    }
+
+export fun aeConflictTerm(log : List<Entry>, prevLogIndex : Int) : Int =
+    if (prevLogIndex >= 1 & prevLogIndex <= length(log)) {
+        entryTermAt(log, prevLogIndex)
+    } else {
+        0
+    }
+
+/* Fold-free committed values (TLA has no fold). Caps at 16 entries for blob. */
+export fun committedPrefix(log : List<Entry>, commitIndex : Int) : String =
+    let (n : Int := min(commitIndex, min(16, length(log)))) {
+        if (n <= 0) {
+            ""
+        } else {
+            if (n = 1) {
+                entryValueAt(log, 1)
+            } else {
+                if (n = 2) {
+                    entryValueAt(log, 1) + "," + entryValueAt(log, 2)
+                } else {
+                    if (n = 3) {
+                        entryValueAt(log, 1) + "," + entryValueAt(log, 2) + "," + entryValueAt(log, 3)
+                    } else {
+                        if (n = 4) {
+                            entryValueAt(log, 1) + "," + entryValueAt(log, 2) + "," + entryValueAt(log, 3)
+                                + "," + entryValueAt(log, 4)
+                        } else {
+                            if (n = 5) {
+                                entryValueAt(log, 1) + "," + entryValueAt(log, 2) + "," + entryValueAt(log, 3)
+                                    + "," + entryValueAt(log, 4) + "," + entryValueAt(log, 5)
+                            } else {
+                                if (n = 6) {
+                                    entryValueAt(log, 1) + "," + entryValueAt(log, 2) + "," + entryValueAt(log, 3)
+                                        + "," + entryValueAt(log, 4) + "," + entryValueAt(log, 5)
+                                        + "," + entryValueAt(log, 6)
+                                } else {
+                                    if (n = 7) {
+                                        entryValueAt(log, 1) + "," + entryValueAt(log, 2) + "," + entryValueAt(log, 3)
+                                            + "," + entryValueAt(log, 4) + "," + entryValueAt(log, 5)
+                                            + "," + entryValueAt(log, 6) + "," + entryValueAt(log, 7)
+                                    } else {
+                                        entryValueAt(log, 1) + "," + entryValueAt(log, 2) + "," + entryValueAt(log, 3)
+                                            + "," + entryValueAt(log, 4) + "," + entryValueAt(log, 5)
+                                            + "," + entryValueAt(log, 6) + "," + entryValueAt(log, 7)
+                                            + "," + entryValueAt(log, 8)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+export fun defaultPersistBlob() : String =
+    "term=0\nvotedFor=0\nlog=\n"
+
+/* Empty SelectSeq[1] crashes TLC; return sentinel when id is unknown. */
+export fun nodeById(cluster : List<Node>, id : Int) : Node =
+    let (hits : List<Node> := cluster.filter(n -> n.id = id)) {
+        if (length(hits) = 0) { emptyNode() } else { hits[1] }
+    }

@@ -1,31 +1,56 @@
 import julay.funlib.min
-import specs.net.Net
-import node.core.RaftProtocol
-import node.lib.NodeSet
+import julay.funlib.listOf
+import node.raft_state.RaftState
+import node.election.Election
+import node.election.VoteFanout
+import node.replication.Replication
+import node.client_ops.ClientOps
+import node.cluster_info.ClusterConf
+import node.cluster_info.MeInfo
+import specs.net.PerfectNet
 import node.lib.Node
 import node.lib.Value
+import node.lib.Entry
 
-invariant OneLeaderPerTerm := forall n1 : NodeSet, forall n2 : NodeSet,
-    (RaftProtocol[n1].state = "Leader" & RaftProtocol[n2].state = "Leader" & RaftProtocol[n1].currentTerm = RaftProtocol[n2].currentTerm) => (n1 = n2)
+type DynProc
+
+/* Spec-only: mark durable state loaded without disk IO. */
+static proc SpecMarkLoaded {
+    constructor initially(args : List<String>) {}
+
+    client transition restoreDurable(term : Int, vf : Int, entries : List<Entry>) {
+        guard:
+            & term = 0
+            & vf = 0
+            & entries = listOf<Entry>()
+    }
+}
+
+proc RaftLogicSpec := Election || VoteFanout || Replication || ClientOps || SpecMarkLoaded
+
+invariant OneLeaderPerTerm := forall n1 : Node, forall n2 : Node,
+    (RaftState[n1].state = "Leader" & RaftState[n2].state = "Leader"
+        & RaftState[n1].currentTerm = RaftState[n2].currentTerm) => (n1 = n2)
 
 invariant StateMachineSafety :=
-    forall n1 : NodeSet, forall n2 : NodeSet, forall i : Int,
-        (1 <= i & i <= min(RaftProtocol[n1].commitIndex,RaftProtocol[n2].commitIndex)) => (RaftProtocol[n1].log[i] = RaftProtocol[n2].log[i])
+    forall n1 : Node, forall n2 : Node, forall i : Int,
+        (1 <= i & i <= min(RaftState[n1].commitIndex, RaftState[n2].commitIndex)) =>
+            (RaftState[n1].log[i] = RaftState[n2].log[i])
 
-invariant AllInvariants := OneLeaderPerTerm & StateMachineSafety
+invariant ProtocolInvs := OneLeaderPerTerm & StateMachineSafety
 
-spec ClusterSpec := RaftProtocol[n : NodeSet] {
-    // TODO: `global` keyword removed — move cluster to an unindexed companion leaf (ClusterConf-style).
-    global RaftProtocol.cluster
-    NodeSet := { "n1", "n2", "n3" }
-    Value := { "", "v1", "v2" }
-    maxBatchEntries := 2
-    init: cluster.length = NodeSet.length
-    init: forall i : Int, (i >= 1 & i <= cluster.length) => (exists node : Node, node in cluster & node.id = i)
-    init: forall n1 : NodeSet, forall n2 : NodeSet,
-        (RaftProtocol[n1].self = RaftProtocol[n2].self) => (n1 = n2)
+spec Cluster := (RaftState || RaftLogicSpec || MeInfo)[n : Node] || ClusterConf {
+    Node := { "n1", "n2", "n3" }
+    Value := { "v1", "v2" }
+    DynProc := { "dp1", "dp2" }
+    /* Shared topology lives on unindexed ClusterConf (singleton Init). */
+    init: ClusterConf.cluster.length = Node.length
+    init: forall i : Int, (i >= 1 & i <= ClusterConf.cluster.length) => ClusterConf.cluster[i].id = i
+    /* Per-node RaftState.cluster must match — keeps Init a singleton, not BoundedSeq^|Node|. */
+    init: forall n : Node, RaftState[n].cluster = ClusterConf.cluster
+    init: forall n : Node, n.url = n
 }
-spec Sys := with (n : NodeSet) {
-    ClusterSpec[n] || Net[n]
+
+export spec SysSpec := Cluster || PerfectNet |= ProtocolInvs {
+    unsynced append, appendDone, get, getDone, offerVoteReply, offerAeReply
 }
-export spec RaftNodeSpec := Sys |= AllInvariants

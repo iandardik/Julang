@@ -37,6 +37,55 @@ internal fun matchOpaqueUrlIdentityInits(
     return out
 }
 
+/**
+ * `forall n : Sort, Indexed[n].cluster = Shared.cluster` — pin is applied in Init post-pass;
+ * emitting `\A` would force TLC off constructive Init into TypeOK-domain search.
+ */
+internal fun matchIndexedClusterEqInits(initExprs: List<ExprNode>): List<ExprNode> =
+    initExprs.filter { isIndexedClusterEqInit(it) }
+
+/** `forall n : Sort, Indexed[n].cluster = Shared.cluster` (either side). */
+private fun isIndexedClusterEqInit(expr: ExprNode): Boolean {
+    val q = unwrapInitParen(expr) as? QuantifiedExprNode ?: return false
+    if (!q.isUniversal()) return false
+    val binder = q.binderName()
+    val body = unwrapInitParen(q.quantifiedBody())
+    if (body !is BinaryOpExprNode || body.op() != "=") return false
+    val l = unwrapInitParen(body.lhsOperand())
+    val r = unwrapInitParen(body.rhsOperand())
+    return (isIndexedClusterField(l, binder) && isUnindexedClusterField(r)) ||
+        (isIndexedClusterField(r, binder) && isUnindexedClusterField(l))
+}
+
+/** `Leaf[n].cluster` / `(Leaf[n]).cluster`. */
+private fun isIndexedClusterField(expr: ExprNode, binder: String): Boolean {
+    val e = unwrapInitParen(expr)
+    fun indexIsBinder(n: ExprNode): Boolean {
+        val idx = unwrapInitParen(n) as? IndexExprNode ?: return false
+        val i = unwrapInitParen(idx.index) as? SymbolValueExprNode ?: return false
+        return i.symbol == binder
+    }
+    return when (e) {
+        is MemberAccessExprNode ->
+            e.fieldName == "cluster" && indexIsBinder(e.baseExpr)
+        is FieldAccessOnExprNode ->
+            e.fieldPath == listOf("cluster") && indexIsBinder(e.baseExpr)
+        else -> false
+    }
+}
+
+/** `Leaf.cluster` (unindexed shared topology). */
+private fun isUnindexedClusterField(expr: ExprNode): Boolean {
+    val e = unwrapInitParen(expr)
+    return when (e) {
+        is SymbolValueExprNode -> e.symbol == "cluster"
+        is FieldAccessExprNode -> e.fieldPath == listOf("cluster")
+        is MemberAccessExprNode ->
+            e.fieldName == "cluster" && unwrapInitParen(e.baseExpr) is SymbolValueExprNode
+        else -> false
+    }
+}
+
 /** `forall n : Sort, n.url = n` (or `n = n.url`) when Sort is an opaque index sort with String url. */
 private fun opaqueUrlIdentityProjection(expr: ExprNode): String? {
     val q = unwrapInitParen(expr) as? QuantifiedExprNode ?: return null

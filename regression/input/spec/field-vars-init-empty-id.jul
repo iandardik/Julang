@@ -1,0 +1,40 @@
+/* Regression: Init fold of emptyNode() into field-vars me→me_id must be Node_id[…], not "". */
+type Node {
+    id : Int
+    url : String
+}
+
+fun emptyNode() : Node =
+    Node { id := -1, url := "" }
+
+static proc Box {
+    var me : Node
+    var seen : Int
+
+    constructor initially() {
+        transit:
+            me := emptyNode()
+            seen := 0
+    }
+
+    /* Read only me.id → field-vars projects me → me_id. */
+    internal transition note() {
+        guard: true
+        transit:
+            seen := me.id
+    }
+
+    service transition setMe(n : Node) {
+        guard: true
+        transit:
+            me := n
+    }
+}
+
+spec FieldVarsInitEmptyId := Box[n : Node] {
+    Node := { "n1", "n2" }
+    init: forall n : Node, n.url = n
+    unsynced note, setMe
+}
+
+compile FieldVarsInitEmptyId

@@ -1,57 +1,57 @@
-import node.lib.Value
-import node.core.RaftProtocol
 import julay.funlib.setOf
-import julay.funlib.length
-import node.lib.NodeSet
+import node.lib.Node
 import node.lib.Entry
+import node.lib.VoteRequestData
 import node.lib.AppendEntriesData
 
 type VoteRequestMsg {
-    src : NodeSet
-    dest : NodeSet
+    src : Node
+    dest : Node
     msg : VoteRequestData
 }
+
 type VoteResponseMsg {
-    src : NodeSet
-    dest : NodeSet
-    node : Node
+    src : Node
+    dest : Node
+    peer : Node
     term : Int
     granted : Boolean
 }
+
 type AppendEntriesRequestMsg {
-    src : NodeSet
-    dest : NodeSet
+    src : Node
+    dest : Node
     msg : AppendEntriesData
 }
+
 type AppendEntriesResponseMsg {
-    src : NodeSet
-    dest : NodeSet
-    node : Node
+    src : Node
+    dest : Node
+    peer : Node
     term : Int
     success : Boolean
     matchIdx : Int
     conflictTerm : Int
 }
 
-export spec Net[n : NodeSet] {
-    var voteRequestMsgs : Set<VoteRequestMsg> := setOf()
-    var voteResponseMsgs : Set<VoteResponseMsg> := setOf()
-    var appendEntriesRequestMsgs : Set<AppendEntriesRequestMsg> := setOf()
-    var appendEntriesResponseMsgs : Set<AppendEntriesResponseMsg> := setOf()
-    
+/* Perfect network: reliable bags, reorder OK (same assumption as sharded_kv). */
+export spec PerfectNet := VoteReqs || VoteResps || AeReqs || AeResps
+
+static spec VoteReqs {
+    var voteReqs : Set<VoteRequestMsg> := setOf()
+
     constructor initially(args : List<String>) {}
 
-    transition requestVote(target : Node, payload : VoteRequestData) also (m : NodeSet) {
-        guard:
-            RaftProtocol[m].self = target
+    transition sendRequestVote(target : Node, rvData : VoteRequestData) also (n : Node) {
         transit:
-            voteRequestMsgs := voteRequestMsgs + setOf(VoteRequestMsg {
+            voteReqs := voteReqs + setOf(VoteRequestMsg {
                 src := n,
-                dest := m,
-                msg := payload
+                dest := target,
+                msg := rvData
             })
     }
 
+    /* Deliver + handle on dest; enqueue response for src. */
     client transition handleRequestVoteRequest(
         inTerm : Int,
         candidateId : Int,
@@ -59,65 +59,63 @@ export spec Net[n : NodeSet] {
         lastLogTerm : Int,
         outTerm : Int,
         voteGranted : Boolean
-    ) also (m : NodeSet) {
+    ) also (n : Node) {
         guard:
-            VoteRequestMsg {
-                src := m,
-                dest := n,
-                msg := VoteRequestData {
-                    term := inTerm,
-                    candidateId := candidateId,
-                    lastLogIndex := lastLogIndex,
-                    lastLogTerm := lastLogTerm
-                }
-            } in voteRequestMsgs
+            voteReqs.filter(m ->
+                m.dest = n
+                & m.msg.term = inTerm
+                & m.msg.candidateId = candidateId
+                & m.msg.lastLogIndex = lastLogIndex
+                & m.msg.lastLogTerm = lastLogTerm).length > 0
         transit:
-            voteRequestMsgs := voteRequestMsgs - setOf(VoteRequestMsg {
-                src := m,
-                dest := n,
-                msg := VoteRequestData {
-                    term := inTerm,
-                    candidateId := candidateId,
-                    lastLogIndex := lastLogIndex,
-                    lastLogTerm := lastLogTerm
-                }
-            })
-            voteResponseMsgs := voteResponseMsgs + setOf(VoteResponseMsg {
-                src := n,
-                dest := m,
-                node := RaftProtocol[n].self,
-                term := outTerm,
-                granted := voteGranted
-            })
+            voteReqs := voteReqs.filter(m ->
+                ~(m.dest = n
+                    & m.msg.term = inTerm
+                    & m.msg.candidateId = candidateId
+                    & m.msg.lastLogIndex = lastLogIndex
+                    & m.msg.lastLogTerm = lastLogTerm))
     }
+}
 
-    client transition handleRequestVoteResponse(peer : Node, term : Int, granted : Boolean) also (m : NodeSet) {
-        guard:
-            VoteResponseMsg {
-                src := m,
-                dest := n,
-                node := peer,
-                term := term,
-                granted := granted
-            } in voteResponseMsgs
+static spec VoteResps {
+    var voteResps : Set<VoteResponseMsg> := setOf()
+
+    constructor initially(args : List<String>) {}
+
+    /* Enqueue after a successful handle (synced from dest node workers in a fuller model).
+     * For the monolithic smoke, voteReply delivers whatever is in the bag. */
+    transition offerVoteReply(dest : Node, peer : Node, term : Int, granted : Boolean) also (n : Node) {
         transit:
-            voteResponseMsgs := voteResponseMsgs - setOf(VoteResponseMsg {
-                src := m,
-                dest := n,
-                node := peer,
+            voteResps := voteResps + setOf(VoteResponseMsg {
+                src := n,
+                dest := dest,
+                peer := peer,
                 term := term,
                 granted := granted
             })
     }
 
-    transition appendEntries(target : Node, payload : AppendEntriesData) also (m : NodeSet) {
+    transition voteReply(peer : Node, term : Int, granted : Boolean) also (n : Node) {
         guard:
-            RaftProtocol[m].self = target
+            voteResps.filter(m ->
+                m.dest = n & m.peer = peer & m.term = term & m.granted = granted).length > 0
         transit:
-            appendEntriesRequestMsgs := appendEntriesRequestMsgs + setOf(AppendEntriesRequestMsg {
+            voteResps := voteResps.filter(m ->
+                ~(m.dest = n & m.peer = peer & m.term = term & m.granted = granted))
+    }
+}
+
+static spec AeReqs {
+    var aeReqs : Set<AppendEntriesRequestMsg> := setOf()
+
+    constructor initially(args : List<String>) {}
+
+    transition sendAppendEntries(target : Node, aeData : AppendEntriesData) also (n : Node) {
+        transit:
+            aeReqs := aeReqs + setOf(AppendEntriesRequestMsg {
                 src := n,
-                dest := m,
-                msg := payload
+                dest := target,
+                msg := aeData
             })
     }
 
@@ -132,95 +130,67 @@ export spec Net[n : NodeSet] {
         success : Boolean,
         matchIdx : Int,
         conflictTerm : Int
-    ) also (m : NodeSet) {
+    ) also (n : Node) {
         guard:
-            AppendEntriesRequestMsg {
-                src := m,
-                dest := n,
-                msg := AppendEntriesData {
-                    term := inTerm,
-                    leaderId := leaderId,
-                    prevLogIndex := prevLogIndex,
-                    prevLogTerm := prevLogTerm,
-                    entries := entries,
-                    entriesLen := length(entries),
-                    leaderCommit := leaderCommit
-                }
-            } in appendEntriesRequestMsgs
+            aeReqs.filter(m ->
+                m.dest = n
+                & m.msg.term = inTerm
+                & m.msg.leaderId = leaderId
+                & m.msg.prevLogIndex = prevLogIndex
+                & m.msg.prevLogTerm = prevLogTerm
+                & m.msg.entries = entries
+                & m.msg.leaderCommit = leaderCommit).length > 0
         transit:
-            appendEntriesRequestMsgs := appendEntriesRequestMsgs - setOf(AppendEntriesRequestMsg {
-                src := m,
-                dest := n,
-                msg := AppendEntriesData {
-                    term := inTerm,
-                    leaderId := leaderId,
-                    prevLogIndex := prevLogIndex,
-                    prevLogTerm := prevLogTerm,
-                    entries := entries,
-                    entriesLen := length(entries),
-                    leaderCommit := leaderCommit
-                }
-            })
-            appendEntriesResponseMsgs := appendEntriesResponseMsgs + setOf(AppendEntriesResponseMsg {
+            aeReqs := aeReqs.filter(m ->
+                ~(m.dest = n
+                    & m.msg.term = inTerm
+                    & m.msg.leaderId = leaderId
+                    & m.msg.prevLogIndex = prevLogIndex
+                    & m.msg.entries = entries))
+    }
+}
+
+static spec AeResps {
+    var aeResps : Set<AppendEntriesResponseMsg> := setOf()
+
+    constructor initially(args : List<String>) {}
+
+    transition offerAeReply(
+        dest : Node,
+        peer : Node,
+        term : Int,
+        success : Boolean,
+        matchIdx : Int,
+        conflictTerm : Int
+    ) also (n : Node) {
+        transit:
+            aeResps := aeResps + setOf(AppendEntriesResponseMsg {
                 src := n,
-                dest := m,
-                node := RaftProtocol[n].self,
-                term := outTerm,
+                dest := dest,
+                peer := peer,
+                term := term,
                 success := success,
                 matchIdx := matchIdx,
                 conflictTerm := conflictTerm
             })
     }
 
-    client transition handleAppendEntriesResponse(
+    transition aeReply(
         peer : Node,
         inTerm : Int,
         success : Boolean,
         matchIdx : Int,
         conflictTerm : Int
-    ) also (m : NodeSet) {
+    ) also (n : Node) {
         guard:
-            AppendEntriesResponseMsg {
-                src := m,
-                dest := n,
-                node := peer,
-                term := inTerm,
-                success := success,
-                matchIdx := matchIdx,
-                conflictTerm := conflictTerm
-            } in appendEntriesResponseMsgs
+            aeResps.filter(m ->
+                m.dest = n & m.peer = peer & m.term = inTerm
+                & m.success = success & m.matchIdx = matchIdx
+                & m.conflictTerm = conflictTerm).length > 0
         transit:
-            appendEntriesResponseMsgs := appendEntriesResponseMsgs - setOf(AppendEntriesResponseMsg {
-                src := m,
-                dest := n,
-                node := peer,
-                term := inTerm,
-                success := success,
-                matchIdx := matchIdx,
-                conflictTerm := conflictTerm
-            })
-    }
-
-    client transition updateTerm(inTerm : Int) {
-        guard:
-            & inTerm > RaftProtocol[n].currentTerm
-            & (
-                | voteRequestMsgs.filter(m -> m.dest = n & m.msg.term = inTerm).length > 0
-                | voteResponseMsgs.filter(m -> m.dest = n & m.term = inTerm).length > 0
-                | appendEntriesRequestMsgs.filter(m -> m.dest = n & m.msg.term = inTerm).length > 0
-                | appendEntriesResponseMsgs.filter(m -> m.dest = n & m.term = inTerm).length > 0
-            )
-    }
-
-    client transition dropStaleResponse(respTerm : Int, drop : Boolean) {
-        guard:
-            & drop
-            & (
-                | voteResponseMsgs.filter(m -> m.dest = n & m.term = respTerm).length > 0
-                | appendEntriesResponseMsgs.filter(m -> m.dest = n & m.term = respTerm).length > 0
-            )
-        transit:
-            voteResponseMsgs := voteResponseMsgs.filter(m -> m.dest ~= n | m.term ~= respTerm)
-            appendEntriesResponseMsgs := appendEntriesResponseMsgs.filter(m -> m.dest ~= n | m.term ~= respTerm)
+            aeResps := aeResps.filter(m ->
+                ~(m.dest = n & m.peer = peer & m.term = inTerm
+                    & m.success = success & m.matchIdx = matchIdx
+                    & m.conflictTerm = conflictTerm))
     }
 }

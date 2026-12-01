@@ -528,7 +528,8 @@ private fun emitProjectedTla(
     val foldedCtors = foldableInitConstructors(offers, pclassesForTla)
     val foldedCtorLeaves = foldedCtors.keys
 
-    // cfg Int/Nat may be finite \E bounds; TypeOK uses TypeOKInt (Int \cup Nat \cup extras).
+    // cfg Int is a finite \E bound; TypeOK uses TypeOKInt (Int \cup finite extras, no Nat —
+    // Nat would make BoundedSeq([…: TypeOKInt], …) non-enumerable under TypeOK).
     val typeOkIntRange = "TypeOKInt"
     // Opaque sentinel pins `*_id[sent] = -1`; ensure TypeOKInt covers it.
     if (TlaOpaqueIndexSort.sorts().values.any { ty -> ty.fields.any { it.type is IntType } }) {
@@ -559,6 +560,11 @@ private fun emitProjectedTla(
                 pname == TlaOpaqueIndexSort.projectionName(s, "url")
             } ?: return@forEach
             opaqueProjectionPins.putIfAbsent(pname, "[n \\in $sort |-> n]")
+            consumedInitExprs += expr
+        }
+        // Indexed cluster = shared ClusterConf.cluster: pin via post-pass; do not emit `\A`
+        // (TLC would leave constructive Init and search TypeOK domains).
+        matchIndexedClusterEqInits(leaf.initExprs).forEach { expr ->
             consumedInitExprs += expr
         }
         val pc = pclassesForTla[leaf.name] ?: return@forEach
@@ -883,15 +889,25 @@ private fun emitProjectedTla(
         typeOkParts += typeOkConjunct("dummy", typeOkIntRange, null)
     }
     emitInitConstraintParts(leaves, stateVarNames, constants, initParts, consumedInitExprs)
-    // Open `\in BoundedSeq([id:Int,url:String], …)` is infinite for Apalache and can
-    // blow TLC's set limit — pin concrete Init (CircSide / System Store product).
-    // Prefer singleton const-global `cluster = <<…>>` from create-index `init:` when present;
-    // only empty-pin indexed (non-const-global) open membership.
-    val clusterSingletonInit = initParts.any { it.trimStart().startsWith("/\\ cluster = <<") }
+    // Open `\in BoundedSeq(…)` can blow TLC Init. Prefer a concrete `cluster(_Leaf)? = <<…>>`
+    // from create-index `init:` (e.g. ClusterConf). Indexed copies (RaftState.cluster) that
+    // still emit `\in [Node -> BoundedSeq(Node, …)]` are pinned to that same sequence so
+    // `init: RaftState[n].cluster = ClusterConf.cluster` is a singleton Init, not 40^|Node|.
+    val clusterSeqAssign =
+        Regex("""^/\\ (cluster(?:_[A-Za-z0-9]+)?) = (<<.*>>)\s*$""")
+    val singletonCluster = initParts.firstNotNullOfOrNull { line ->
+        clusterSeqAssign.find(line.trimStart())?.let { m -> m.groupValues[1] to m.groupValues[2] }
+    }
+    val clusterSingletonInit = singletonCluster != null
+    val sharedClusterVar = singletonCluster?.first ?: "cluster"
+    val sharedClusterSeq = singletonCluster?.second
     // Prefer opaque record index-sort name (e.g. Node); fall back to legacy NodeSet.
     val indexSortName = TlaOpaqueIndexSort.sorts().keys.firstOrNull() ?: "NodeSet"
     val opaqueIndex = TlaOpaqueIndexSort.sorts().isNotEmpty()
     val meInPin = Regex("""^/\\ me(_[A-Za-z0-9]+)? \\in """)
+    val indexedClusterDomIn = Regex(
+        """^/\\ (cluster(?:_[A-Za-z0-9]+)?) \\in \[(\w+) -> BoundedSeq\(\2, MaxListLen\)\]\s*$""",
+    )
     for (i in initParts.indices) {
         val line = initParts[i]
         val trimmed = line.trimStart()
@@ -905,16 +921,25 @@ private fun emitProjectedTla(
                     // Opaque cluster elems are sort atoms (e.g. "n1"), not records — never .url.
                     clusterSingletonInit && opaqueIndex ->
                         "/\\ $meVar = [n \\in $indexSortName |-> " +
-                            "cluster[CHOOSE i \\in DOMAIN cluster : cluster[i] = n]]"
+                            "$sharedClusterVar[CHOOSE i \\in DOMAIN $sharedClusterVar : " +
+                            "$sharedClusterVar[i] = n]]"
                     clusterSingletonInit ->
                         // Record NodeInfo peers: match index atom against .url.
                         "/\\ $meVar = [n \\in $indexSortName |-> " +
-                            "cluster[CHOOSE i \\in DOMAIN cluster : cluster[i].url = n]]"
+                            "$sharedClusterVar[CHOOSE i \\in DOMAIN $sharedClusterVar : " +
+                            "$sharedClusterVar[i].url = n]]"
                     opaqueIndex ->
                         // Opaque index-sort: each index maps to itself (atom identity).
                         "/\\ $meVar = [n \\in $indexSortName |-> n]"
                     else ->
                         "/\\ $meVar = [n \\in $indexSortName |-> [id |-> 0, url |-> n]]"
+                }
+            }
+            sharedClusterSeq != null && indexedClusterDomIn.containsMatchIn(trimmed) -> {
+                val dest = indexedClusterDomIn.find(trimmed)!!.groupValues[1]
+                if (dest != sharedClusterVar) {
+                    initParts[i] =
+                        "/\\ $dest = [n \\in $indexSortName |-> $sharedClusterSeq]"
                 }
             }
             "cluster \\in" in line && ("NodeSet ->" in line || "$indexSortName ->" in line) ->
@@ -923,8 +948,10 @@ private fun emitProjectedTla(
         }
     }
     // TLC evaluates Init conjuncts in order; me's CHOOSE over cluster must follow cluster = <<…>>.
-    val clusterAssignIdx = initParts.indexOfFirst { it.trimStart().startsWith("/\\ cluster = <<") }
-    val meUsesClusterIdx = initParts.indexOfFirst { "CHOOSE i \\in DOMAIN cluster" in it }
+    val clusterAssignIdx = initParts.indexOfFirst {
+        Regex("""^/\\ cluster(?:_\w+)? = <<""").containsMatchIn(it.trimStart())
+    }
+    val meUsesClusterIdx = initParts.indexOfFirst { "CHOOSE i \\in DOMAIN $sharedClusterVar" in it }
     if (clusterAssignIdx >= 0 && meUsesClusterIdx >= 0 && meUsesClusterIdx < clusterAssignIdx) {
         val clusterLine = initParts.removeAt(clusterAssignIdx)
         initParts.add(meUsesClusterIdx, clusterLine)
@@ -1573,8 +1600,9 @@ internal fun typeOkIntExtras(intLiterals: Set<Int>, maxListLen: Int = DEFAULT_MA
 
 internal fun emitTypeOkIntDef(intLiterals: Set<Int>, maxListLen: Int = DEFAULT_MAX_LIST_LEN): String {
     val extras = typeOkIntExtras(intLiterals, maxListLen)
-    return "\\* cfg Int is a finite non-negative \\E bound and cannot include negatives; TypeOKInt unions Int, Nat, and that closed interval.\n" +
-        "TypeOKInt == Int \\cup Nat \\cup {${extras.joinToString(", ")}}"
+    // Do not ∪ Nat: TLC must enumerate TypeOKInt inside BoundedSeq / record sets in TypeOK.
+    return "\\* cfg Int is a finite non-negative \\E bound; TypeOKInt = Int \\cup a closed literal interval (incl. negatives).\n" +
+        "TypeOKInt == Int \\cup {${extras.joinToString(", ")}}"
 }
 
 private fun typeOkVarRange(
@@ -3246,18 +3274,23 @@ private fun foldedCtorVarInit(
     } else {
         "/\\ $v = "
     }
-    val rhs = exprToTla(
-        assign.expr,
-        leafCtx = leafCtx,
-        argNames = argNames,
-        self = binder,
-        bareStateVars = stateVarsByLeaf,
-        reservedNames = constants,
-        stateVarNames = stateVarNames,
-        symbolOverrides = overrides,
-        linePrefix = assignPrefix,
-
-    )
+    // Same as transit assigns: whole-obj write to a field-vars slot must emit only the
+    // kept field (e.g. me → me_id with emptyNode() → Node_id[emptyNode], not "").
+    val rhs = emitFieldVarProjectedRhs(
+        leaf.name, vn.name, assign.key, assign.expr, assignPrefix,
+    ) { e, p ->
+        exprToTla(
+            e,
+            leafCtx = leafCtx,
+            argNames = argNames,
+            self = binder,
+            bareStateVars = stateVarsByLeaf,
+            reservedNames = constants,
+            stateVarNames = stateVarNames,
+            symbolOverrides = overrides,
+            linePrefix = p,
+        )
+    }
     return if (indexed) {
         "/\\ $v = [$binder \\in $domain |-> $rhs]"
     } else {
@@ -4832,15 +4865,20 @@ private fun offersUseExpr(offers: List<TlaActionOffer>, pred: (ExprNode) -> Bool
     offers.any { offer ->
         offer.decl.guards.any(pred) ||
             offer.decl.errors.any { pred(it.condExpr()) } ||
-            offer.decl.transits.any { update ->
-                when (update) {
-                    is TransitUpdate.Assign -> pred(update.expr)
-                    is TransitUpdate.IndexPut -> pred(update.index) || pred(update.value)
-                    is TransitUpdate.Let -> pred(update.init)
-                
-                    is TransitUpdate.If -> false
-                }
-            }
+            offer.decl.actionLets.any { pred(it.init) } ||
+            offer.decl.transits.any { updateUsesExpr(it, pred) }
+    }
+
+/** Walk transit updates including [TransitUpdate.If] conditions and both arms. */
+private fun updateUsesExpr(update: TransitUpdate, pred: (ExprNode) -> Boolean): Boolean =
+    when (update) {
+        is TransitUpdate.Assign -> pred(update.expr)
+        is TransitUpdate.IndexPut -> pred(update.index) || pred(update.value)
+        is TransitUpdate.Let -> pred(update.init)
+        is TransitUpdate.If ->
+            pred(update.cond) ||
+                update.thenUpdates.any { updateUsesExpr(it, pred) } ||
+                update.elseUpdates.any { updateUsesExpr(it, pred) }
     }
 
 /** Collect unsupported funlib builtins used in TLA-emitted exprs (for compile warnings). */
@@ -4868,21 +4906,25 @@ internal fun collectUnsupportedBuiltinWarnings(
             else -> expr.children.filterIsInstance<ExprNode>().forEach { visit(it) }
         }
     }
-    offers.forEach { offer ->
-        offer.decl.guards.forEach { visit(it) }
-        offer.decl.transits.forEach { update ->
-            when (update) {
-                is TransitUpdate.Assign -> visit(update.expr)
-                is TransitUpdate.IndexPut -> {
-                    visit(update.index)
-                    visit(update.value)
-                }
-                is TransitUpdate.Let -> visit(update.init)
-            
-                is TransitUpdate.If -> {
-                }
+    fun visitUpdate(update: TransitUpdate) {
+        when (update) {
+            is TransitUpdate.Assign -> visit(update.expr)
+            is TransitUpdate.IndexPut -> {
+                visit(update.index)
+                visit(update.value)
+            }
+            is TransitUpdate.Let -> visit(update.init)
+            is TransitUpdate.If -> {
+                visit(update.cond)
+                update.thenUpdates.forEach { visitUpdate(it) }
+                update.elseUpdates.forEach { visitUpdate(it) }
             }
         }
+    }
+    offers.forEach { offer ->
+        offer.decl.guards.forEach { visit(it) }
+        offer.decl.actionLets.forEach { visit(it.init) }
+        offer.decl.transits.forEach { visitUpdate(it) }
     }
     funs.forEach { visit(it.funBody()) }
     invClosure.forEach { visit(it.invariantFormula()) }
@@ -4895,21 +4937,25 @@ internal fun collectUserFunsUsedInOffers(
     extraExprs: List<ExprNode> = emptyList(),
 ): LinkedHashSet<FunNode> {
     val used = linkedSetOf<FunNode>()
-    offers.forEach { offer ->
-        offer.decl.guards.forEach { collectUserFunNodesFromExpr(it, used) }
-        offer.decl.transits.forEach { update ->
-            when (update) {
-                is TransitUpdate.Assign -> collectUserFunNodesFromExpr(update.expr, used)
-                is TransitUpdate.IndexPut -> {
-                    collectUserFunNodesFromExpr(update.index, used)
-                    collectUserFunNodesFromExpr(update.value, used)
-                }
-                is TransitUpdate.Let -> collectUserFunNodesFromExpr(update.init, used)
-            
-                is TransitUpdate.If -> {
-                }
+    fun collectFromUpdate(update: TransitUpdate) {
+        when (update) {
+            is TransitUpdate.Assign -> collectUserFunNodesFromExpr(update.expr, used)
+            is TransitUpdate.IndexPut -> {
+                collectUserFunNodesFromExpr(update.index, used)
+                collectUserFunNodesFromExpr(update.value, used)
+            }
+            is TransitUpdate.Let -> collectUserFunNodesFromExpr(update.init, used)
+            is TransitUpdate.If -> {
+                collectUserFunNodesFromExpr(update.cond, used)
+                update.thenUpdates.forEach { collectFromUpdate(it) }
+                update.elseUpdates.forEach { collectFromUpdate(it) }
             }
         }
+    }
+    offers.forEach { offer ->
+        offer.decl.guards.forEach { collectUserFunNodesFromExpr(it, used) }
+        offer.decl.actionLets.forEach { collectUserFunNodesFromExpr(it.init, used) }
+        offer.decl.transits.forEach { collectFromUpdate(it) }
     }
     extraExprs.forEach { collectUserFunNodesFromExpr(it, used) }
     val queue = ArrayDeque(used)

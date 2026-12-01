@@ -1,77 +1,92 @@
-import julay.proclib.HttpServer
+import julay.funlib.serveHttp
+import julay.funlib.portFromUrl
 import julay.funlib.parseInt
 import julay.funlib.split
+import julay.funlib.length
+import julay.funlib.setOf
+import julay.funlib.listOf
+import node.lib.fieldValue
+import node.lib.parseCfg
+import node.lib.Node
 import node.lib.Value
 import node.lib.Entry
-import node.lib.fieldValue
-import node.lib.encodeAppendEntriesResp
-import node.lib.encodeRequestVoteResp
+import node.lib.AppendResult
+import node.lib.GetResult
 import node.lib.parseEntriesBlob
+import node.lib.encodeRequestVoteResp
+import node.lib.encodeAppendEntriesResp
 
-/*
- * Process that routes incoming RPCs.
-*/
-export proc RpcIn := ServerInitializer || HttpServer
+export proc RpcIn := ServerStarter || HandleRpc
 
-proc ServerInitializer {
-    var started : Boolean
-    var listenPort : Int
+proc HandleRpc {
+    const path : String
+    const body : String
+    var step : String
+    var respBody : String
+    var respCode : Int
+    var rvTerm : Int
+    var rvCand : Int
+    var rvLastIdx : Int
+    var rvLastTerm : Int
+    var aeTerm : Int
+    var aeLeader : Int
+    var aePrevIdx : Int
+    var aePrevTerm : Int
+    var aeCommit : Int
+    var aeEntries : List<Entry>
 
-    constructor startRpcIn(port : Int) {
+    constructor req(r : HttpServerRequest) {
         transit:
-            started := false
-            listenPort := port
-        error:
-            (port <= 0) -> "Invalid port passed to the server"
+            path := r.path
+            body := r.body
+            step := "route"
+            respBody := ""
+            respCode := 0
+            rvTerm := 0
+            rvCand := 0
+            rvLastIdx := 0
+            rvLastTerm := 0
+            aeTerm := 0
+            aeLeader := 0
+            aePrevIdx := 0
+            aePrevTerm := 0
+            aeCommit := 0
+            aeEntries := listOf<Entry>()
     }
 
-    session transition listen(
-        port : Int,
-        handler : HttpServerRequest ~> HttpServerResponse
-    ) {
+    transition append(value : Value) {
         guard:
-            & ~started
-            & listenPort > 0
-            & port = listenPort
-            & handler = handleRpc
+            & step = "route"
+            & path = "client/append"
+            & value = body
         transit:
-            started := true
+            step := "waitAppend"
     }
 
-    session transition close() {
-        guard: false
-    }
-}
-
-procfun handleRpc(req : HttpServerRequest) : HttpServerResponse {
-    internal transition route() {
-        return: when (req.path) {
-            "raft/requestVote" -> inRequestVoteRPC(req)
-            "raft/appendEntries" -> inAppendEntriesRPC(req)
-            "client/append" -> clientAppendRPC(req)
-            "client/get" -> clientGetRPC(req)
-            else -> HttpServerResponse {
-                body := "NOT_FOUND",
-                code := 404
-            }
-        }
-    }
-}
-
-procfun inRequestVoteRPC(req : HttpServerRequest) : HttpServerResponse {
-    // TODO right now a malformed req body can crash the server
-    const rvTerm : Int := parseInt(fieldValue(split(req.body, "|")[1]))
-    const rvCand : Int := parseInt(fieldValue(split(req.body, "|")[2]))
-    const rvLastIdx : Int := parseInt(fieldValue(split(req.body, "|")[3]))
-    const rvLastTerm : Int := parseInt(fieldValue(split(req.body, "|")[4]))
-    var step : String := "updateTerm"
-
-    client transition updateTerm(inTerm : Int) {
+    transition get() {
         guard:
-            & step = "updateTerm"
-            & inTerm = rvTerm
+            & step = "route"
+            & path = "client/get"
         transit:
-            step := "handle"
+            step := "waitGet"
+    }
+
+    internal transition routeVote() {
+        guard:
+            & step = "route"
+            & path = "raft/requestVote"
+        transit:
+            step := "parseRv"
+    }
+
+    internal transition parseRv() {
+        guard: step = "parseRv"
+        transit:
+            rvTerm := parseInt(fieldValue(split(body, "|")[1]))
+            rvCand := parseInt(fieldValue(split(body, "|")[2]))
+            rvLastIdx := parseInt(fieldValue(split(body, "|")[3]))
+            rvLastTerm := parseInt(fieldValue(split(body, "|")[4]))
+            step := "rv"
     }
 
     client transition handleRequestVoteRequest(
@@ -83,108 +98,127 @@ procfun inRequestVoteRPC(req : HttpServerRequest) : HttpServerResponse {
         voteGranted : Boolean
     ) {
         guard:
-            & step = "handle"
+            & step = "rv"
             & inTerm = rvTerm
             & candidateId = rvCand
             & lastLogIndex = rvLastIdx
             & lastLogTerm = rvLastTerm
-        return:
-             HttpServerResponse {
-                body := encodeRequestVoteResp(outTerm, voteGranted),
-                code := 200
-            }
-    }
-}
-
-procfun inAppendEntriesRPC(req :  HttpServerRequest) : HttpServerResponse {
-    var step : String := "updateTerm"
-    var aeTerm : Int := parseInt(fieldValue(split(req.body, "|")[1]))
-    var aeLeaderId : Int := parseInt(fieldValue(split(req.body, "|")[2]))
-    var aePrevIdx : Int := parseInt(fieldValue(split(req.body, "|")[3]))
-    var aePrevTerm : Int := parseInt(fieldValue(split(req.body, "|")[4]))
-    var aeEntries : List<Entry> := parseEntriesBlob(
-        fieldValue(split(req.body, "|")[6]),
-        parseInt(fieldValue(split(req.body, "|")[5]))
-    )
-    var aeLeaderCommit : Int := parseInt(fieldValue(split(req.body, "|")[7]))
-
-    client transition updateTerm(inTerm : Int) {
-        guard:
-            & step = "updateTerm"
-            & inTerm = aeTerm
         transit:
-            step := "handle"
+            step := "done"
+            respBody := encodeRequestVoteResp(outTerm, voteGranted)
+            respCode := 200
+    }
+
+    internal transition routeAe() {
+        guard:
+            & step = "route"
+            & path = "raft/appendEntries"
+        transit:
+            step := "parseAe"
+    }
+
+    internal transition parseAe() {
+        guard: step = "parseAe"
+        transit:
+            aeTerm := parseInt(fieldValue(split(body, "|")[1]))
+            aeLeader := parseInt(fieldValue(split(body, "|")[2]))
+            aePrevIdx := parseInt(fieldValue(split(body, "|")[3]))
+            aePrevTerm := parseInt(fieldValue(split(body, "|")[4]))
+            aeCommit := parseInt(fieldValue(split(body, "|")[5]))
+            aeEntries := parseEntriesBlob(fieldValue(split(body, "|")[6]))
+            step := "ae"
     }
 
     client transition handleAppendEntriesRequest(
-        inTerm : Int, leaderId : Int, prevLogIndex : Int, prevLogTerm : Int,
-        entries : List<Entry>, leaderCommit : Int,
-        outTerm : Int, success : Boolean, matchIdx : Int, conflictTerm : Int
+        inTerm : Int,
+        leaderId : Int,
+        prevLogIndex : Int,
+        prevLogTerm : Int,
+        entries : List<Entry>,
+        leaderCommit : Int,
+        outTerm : Int,
+        success : Boolean,
+        matchIdx : Int,
+        conflictTerm : Int
     ) {
         guard:
-            & step = "handle"
-            & inTerm = aeTerm & leaderId = aeLeaderId
-            & prevLogIndex = aePrevIdx & prevLogTerm = aePrevTerm
-            & entries = aeEntries & leaderCommit = aeLeaderCommit
-        return:
-            HttpServerResponse {
-                body := encodeAppendEntriesResp(outTerm, success, matchIdx, conflictTerm),
-                code := 200
-            }
-    }
-}
-
-procfun clientAppendRPC(req : HttpServerRequest) : HttpServerResponse {
-    var step : String := "clientRequest"
-    var appendIdx : Int := -1
-
-    client transition clientRequest(value : Value, idx : Int) {
-        guard:
-            & step = "clientRequest"
-            & value = req.body
+            & step = "ae"
+            & inTerm = aeTerm
+            & leaderId = aeLeader
+            & prevLogIndex = aePrevIdx
+            & prevLogTerm = aePrevTerm
+            & leaderCommit = aeCommit
+            & entries = aeEntries
         transit:
-            step := "waitForCommit"
-            appendIdx := idx
+            step := "done"
+            respBody := encodeAppendEntriesResp(outTerm, success, matchIdx, conflictTerm)
+            respCode := 200
     }
 
-    /*
-     * Per the RaftProtocol, respond to the client once the value is committed.
-     */
-    client transition committed(value : Value, idx : Int) {
+    client transition gotHeartbeat() {
+        guard: step = "done" & path = "raft/appendEntries" & respCode = 200
+    }
+
+    transition appendDone(result : AppendResult) {
+        guard: step = "waitAppend"
+        transit:
+            step := "done"
+            respBody := when (result.kind) {
+                "ok" -> "OK idx=" + (result.index + "")
+                "redirect" -> "LEADER " + result.leaderUrl
+                else -> "NO_LEADER"
+            }
+            respCode := when (result.kind) {
+                "ok" -> 200
+                "redirect" -> 303
+                else -> 503
+            }
+    }
+
+    transition getDone(result : GetResult) {
+        guard: step = "waitGet"
+        transit:
+            step := "done"
+            respBody := when (result.kind) {
+                "ok" -> "values=" + result.values
+                "redirect" -> "LEADER " + result.leaderUrl
+                else -> "NO_LEADER"
+            }
+            respCode := when (result.kind) {
+                "ok" -> 200
+                "redirect" -> 303
+                else -> 503
+            }
+    }
+
+    internal transition notFound() {
         guard:
-            & step = "waitForCommit"
-            & value = req.body
-            & idx = appendIdx
-        return:
-            HttpServerResponse {
-                body := "OK " + appendIdx,
-                code := 200
-            }
+            & step = "route"
+            & path ~in setOf("client/append", "client/get", "raft/requestVote", "raft/appendEntries")
+        transit:
+            step := "done"
+            respBody := "NOT_FOUND"
+            respCode := 404
     }
 
-    client transition leaderRedirect(leader : Node) {
-        return:
-            HttpServerResponse {
-                body := "LEADER " + leader.url,
-                code := 303
-            }
-    }
-
-    client transition noLeader() {
-        return:
-            HttpServerResponse {
-                body := "NO_LEADER",
-                code := 503
+    return resp(r : HttpServerResponse) {
+        guard:
+            & step = "done"
+            & r = HttpServerResponse {
+                body := respBody,
+                code := respCode
             }
     }
 }
 
-procfun clientGetRPC(req : HttpServerRequest) : HttpServerResponse {
-    client transition getCommitted(stateMachine : List<String>) {
-        return:
-            HttpServerResponse {
-                body := stateMachine + "",
-                code := 200
-            }
+static proc ServerStarter {
+    constructor initially(args : List<String>) {
+        after:
+            serveHttp(
+                portFromUrl(parseCfg(args[1], parseInt(args[2])).me.url),
+                HandleRpc.req ~> HandleRpc.resp
+            )
+        error:
+            (length(args) ~= 2) -> "usage: RaftNode <config_file> <node_id>"
     }
 }

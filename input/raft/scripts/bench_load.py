@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """Tier-0 Raft load client: HTTP append/get with latency + RPS reporting.
 
-Hits the existing /client/append and /client/get endpoints. Follows 303
-LEADER redirects on append. This is an honest local smoke benchmark — not
-comparable to PGo/etcd/YCSB (see LIMITATIONS printed at the end).
-
-Examples:
-  ./bench_load.py --url http://127.0.0.1:5001 --ops 20 --mode append
-  ./bench_load.py --url http://127.0.0.1:5001 --ops 50 --mode mix --clients 2
+Hits /client/append and /client/get. Follows one 303 LEADER redirect like RaftClient.
+Localhost microbench — not YCSB; compare to PGo raftkvs put as a sanity ratio only.
 """
 
 from __future__ import annotations
@@ -24,13 +19,10 @@ from typing import List, Optional, Tuple
 
 
 LIMITATIONS = """\
-LIMITATIONS (Tier 0 — not comparable to PGo / etcd / YCSB):
-  - Election timeouts are ~1–2s (ms timers); empty-heartbeat interval ~200ms (skipped while log outdated).
-  - AppendEntries batches up to 32 entries; AE fan-out uses an outbound RPC pool.
-  - Commit can jump on AE response (plus +1 backup); AE rejects carry conflictIndex hints.
-  - Log / term state is in-memory only (no durability).
-  - RPC is JDK HTTP with a pipe-delimited text protocol (entry values must not contain ':' or ';').
-  - This harness reports rough RPS and latency only; no YCSB, no baselines.
+LIMITATIONS (Tier 0 — preliminary sanity check only):
+  - Localhost 3-node Julang Raft (Go); durable term/vote/log via writeFile; HTTP + text.
+  - Append ACKs only after quorum commit (commitIndex covers the new index).
+  - Not YCSB; wire/durability still differ from PGo raftkvs (HTTP + file vs TCP + Badger).
 """
 
 
@@ -71,77 +63,44 @@ def http_post(url: str, body: bytes, timeout: float) -> Tuple[int, bytes]:
         return e.code, e.read() if e.fp else b""
 
 
-def discover_leader(
-    seed_url: str, timeout: float, max_attempts: int = 30
-) -> Optional[str]:
-    """Learn the leader via /client/append.
-
-    Hitting a follower returns 303 LEADER <url> without committing. Hitting the
-    leader may commit a one-shot probe value (named clearly in the log).
-    """
-    base = seed_url.rstrip("/")
-    probe = b"__bench_leader_probe__"
-    for _ in range(max_attempts):
-        try:
-            code, raw = http_post(f"{base}/client/append", probe, timeout)
-        except Exception:
-            time.sleep(0.5)
-            continue
-        text = raw.decode("utf-8", errors="replace")
-        if code == 303 and text.startswith("LEADER "):
-            return text.split(" ", 1)[1].strip().rstrip("/")
-        if code == 200:
-            return base
-        if code == 503:
-            time.sleep(0.5)
-            continue
-        time.sleep(0.5)
-    return None
-
-
-def do_append(leader_url: str, value: str, timeout: float) -> Tuple[Sample, str]:
-    """Append with one redirect retry. Returns (sample, current_leader_url)."""
-    target = leader_url.rstrip("/")
-    body = value.encode("utf-8")
+def follow_leader(
+    seed_url: str, path: str, body: bytes, timeout: float
+) -> Tuple[int, str, float]:
+    target = seed_url.rstrip("/")
     t0 = time.perf_counter()
     try:
-        code, raw = http_post(f"{target}/client/append", body, timeout)
+        code, raw = http_post(f"{target}{path}", body, timeout)
     except Exception as e:
         ms = (time.perf_counter() - t0) * 1000.0
-        return Sample("append", False, ms, 0, str(e)), target
-
+        return 0, str(e), ms
     text = raw.decode("utf-8", errors="replace")
     if code == 303 and text.startswith("LEADER "):
         target = text.split(" ", 1)[1].strip().rstrip("/")
         try:
-            code, raw = http_post(f"{target}/client/append", body, timeout)
+            code, raw = http_post(f"{target}{path}", body, timeout)
         except Exception as e:
             ms = (time.perf_counter() - t0) * 1000.0
-            return Sample("append", False, ms, 0, f"retry: {e}"), target
+            return 0, f"retry: {e}", ms
         text = raw.decode("utf-8", errors="replace")
-
     ms = (time.perf_counter() - t0) * 1000.0
-    ok = code == 200
-    return Sample("append", ok, ms, code, text[:80]), target if ok else leader_url
+    return code, text, ms
+
+
+def do_append(url: str, value: str, timeout: float) -> Sample:
+    code, text, ms = follow_leader(url, "/client/append", value.encode("utf-8"), timeout)
+    ok = code == 200 and text.startswith("OK")
+    return Sample("append", ok, ms, code, text[:80])
 
 
 def do_get(url: str, timeout: float) -> Sample:
-    target = url.rstrip("/")
-    t0 = time.perf_counter()
-    try:
-        code, raw = http_post(f"{target}/client/get", b"", timeout)
-    except Exception as e:
-        ms = (time.perf_counter() - t0) * 1000.0
-        return Sample("get", False, ms, 0, str(e))
-    ms = (time.perf_counter() - t0) * 1000.0
-    text = raw.decode("utf-8", errors="replace")
-    return Sample("get", code == 200, ms, code, text[:80])
+    code, text, ms = follow_leader(url, "/client/get", b"", timeout)
+    ok = code == 200 and text.startswith("values=")
+    return Sample("get", ok, ms, code, text[:80])
 
 
 def worker(
     wid: int,
     seed_url: str,
-    leader_url: str,
     ops: int,
     mode: str,
     timeout: float,
@@ -150,21 +109,18 @@ def worker(
     barrier: threading.Barrier,
 ) -> None:
     barrier.wait()
-    current_leader = leader_url
     for i in range(ops):
+        val = f"{value_prefix}-w{wid}-{i}"
         if mode == "append":
-            sample, current_leader = do_append(
-                current_leader, f"{value_prefix}-w{wid}-{i}", timeout
-            )
-            stats.samples.append(sample)
+            stats.samples.append(do_append(seed_url, val, timeout))
         elif mode == "get":
             stats.samples.append(do_get(seed_url, timeout))
-        else:  # mix: alternate append / get
+        elif mode == "appendget":
+            stats.samples.append(do_append(seed_url, val, timeout))
+            stats.samples.append(do_get(seed_url, timeout))
+        else:  # mix
             if i % 2 == 0:
-                sample, current_leader = do_append(
-                    current_leader, f"{value_prefix}-w{wid}-{i}", timeout
-                )
-                stats.samples.append(sample)
+                stats.samples.append(do_append(seed_url, val, timeout))
             else:
                 stats.samples.append(do_get(seed_url, timeout))
 
@@ -176,7 +132,7 @@ def summarize(all_samples: List[Sample], wall_s: float) -> None:
     rps = (len(oks) / wall_s) if wall_s > 0 else 0.0
 
     print()
-    print("=== Tier 0 results ===")
+    print("=== Tier 0 Raft results ===")
     print(f"  ops_total={total}  ok={len(oks)}  fail={len(fails)}")
     print(f"  wall_seconds={wall_s:.3f}  throughput_ok_rps={rps:.3f}")
 
@@ -209,36 +165,18 @@ def summarize(all_samples: List[Sample], wall_s: float) -> None:
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Tier-0 Julang Raft HTTP load client")
-    p.add_argument(
-        "--url",
-        default="http://127.0.0.1:5001",
-        help="seed node URL (followers redirect append to leader)",
-    )
-    p.add_argument("--ops", type=int, default=20, help="ops per client (default 20)")
-    p.add_argument("--clients", type=int, default=1, help="concurrent clients (default 1)")
+    p = argparse.ArgumentParser(description="Tier-0 Raft HTTP load client")
+    p.add_argument("--url", default="http://127.0.0.1:5001", help="seed node URL")
+    p.add_argument("--ops", type=int, default=100, help="ops per client")
+    p.add_argument("--clients", type=int, default=1, help="concurrent clients")
     p.add_argument(
         "--mode",
-        choices=("append", "get", "mix"),
+        choices=("append", "get", "mix", "appendget"),
         default="append",
-        help="workload: append | get | mix (default append)",
+        help="workload (default append)",
     )
-    p.add_argument(
-        "--timeout",
-        type=float,
-        default=60.0,
-        help="per-request HTTP timeout seconds (default 60)",
-    )
-    p.add_argument(
-        "--value-prefix",
-        default="bench",
-        help="prefix for appended values (default bench)",
-    )
-    p.add_argument(
-        "--skip-leader-wait",
-        action="store_true",
-        help="do not probe for a leader before starting load",
-    )
+    p.add_argument("--timeout", type=float, default=10.0, help="per-request timeout s")
+    p.add_argument("--value-prefix", default="bench", help="append value prefix")
     return p.parse_args(argv)
 
 
@@ -249,19 +187,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     seed = args.url.rstrip("/")
-    leader = seed
-    if not args.skip_leader_wait:
-        print(f"discovering leader via {seed} ...")
-        found = discover_leader(seed, min(args.timeout, 10.0))
-        if found is None:
-            print(
-                "error: could not discover a leader (is the cluster up and elected?)",
-                file=sys.stderr,
-            )
-            return 1
-        leader = found
-        print(f"leader={leader}")
-
     workers: List[WorkerStats] = [WorkerStats() for _ in range(args.clients)]
     barrier = threading.Barrier(args.clients + 1)
     threads = [
@@ -270,7 +195,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             args=(
                 i,
                 seed,
-                leader,
                 args.ops,
                 args.mode,
                 args.timeout,
@@ -289,7 +213,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         f"running mode={args.mode} clients={args.clients} ops_per_client={args.ops} ..."
     )
     t0 = time.perf_counter()
-    barrier.wait()  # release all workers together
+    barrier.wait()
     for t in threads:
         t.join()
     wall = time.perf_counter() - t0

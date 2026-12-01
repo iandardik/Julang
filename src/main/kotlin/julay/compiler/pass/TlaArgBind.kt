@@ -223,6 +223,24 @@ internal fun analyzeTlaArgBind(
                     changed = true
                     return@let
                 }
+                // Multi-field `S.filter(m -> m.f = a & m.g = b & …).length > 0` → `\E m \in S`
+                // (single-field stays with projected filters below).
+                if (skip.containsKey(c.expr)) continue
+                matchMultiArgFilterInSet(c.expr, unbound, takenStructNames)?.let { struct ->
+                    val subst = StructInSetBind(
+                        struct.tmp,
+                        substLetEnv(struct.set, c.letEnv),
+                        struct.argPaths,
+                        struct.keep.map { (path, expr) -> path to substLetEnv(expr, c.letEnv) },
+                    )
+                    structBinds += subst
+                    subst.argPaths.forEach { (arg, path) ->
+                        bound[arg] = Bound.StructField(subst.tmp, path)
+                    }
+                    skip[c.expr] = true
+                    changed = true
+                    return@let
+                }
                 matchProjectedFilters(c.expr, unbound, extraArgNames)?.let { (arg, sources) ->
                     val subst = sources.map {
                         ProjectedFilterSource(
@@ -502,6 +520,97 @@ private fun unwrapBoolUnary(expr: ExprNode): ExprNode {
         unwrapBoolUnary(e.operand())
     } else {
         e
+    }
+}
+
+/**
+ * `S.filter(m -> m.dest = n & m.msg.term = inTerm & …).length > 0` with two or more
+ * unbound args (or fixed field constraints): bind via `\E m \in S` like struct-in-set.
+ * Pure single-arg projection stays with [matchProjectedFilters].
+ */
+private fun matchMultiArgFilterInSet(
+    expr: ExprNode,
+    unbound: Set<String>,
+    taken: MutableSet<String>,
+): StructInSetBind? {
+    val filterCall = lengthGtZeroFilterCall(expr) ?: return null
+    if (filterCall.methodName != "filter") return null
+    val param = filterCall.hofParamNamesOrNull()?.singleOrNull() ?: return null
+    val body = filterCall.hofBodyOrNull() ?: return null
+    val set = unwrapParen(filterCall.baseExpr)
+    if (unbound.any { exprReferencesSymbol(set, it) }) return null
+    val paths = mutableListOf<Pair<String, List<String>>>()
+    val keep = mutableListOf<Pair<List<String>, ExprNode>>()
+    val boundArgs = mutableSetOf<String>()
+    for (c in andLeaves(body)) {
+        val e = unwrapParen(c)
+        if (e !is BinaryOpExprNode || e.op() != "=") return null
+        val l = unwrapParen(e.lhsOperand())
+        val r = unwrapParen(e.rhsOperand())
+        fun classify(fieldSide: ExprNode, otherSide: ExprNode): Boolean {
+            val path = fieldPathFromParam(fieldSide, param) ?: return false
+            val other = unwrapParen(otherSide)
+            val arg = (other as? SymbolValueExprNode)?.symbol
+            if (arg != null && arg in unbound) {
+                if (arg in boundArgs) return false
+                if (exprReferencesSymbol(fieldSide, arg)) return false
+                paths += arg to path
+                boundArgs += arg
+                return true
+            }
+            if (unbound.any { exprReferencesSymbol(other, it) }) return false
+            keep += path to other
+            return true
+        }
+        if (!classify(l, r) && !classify(r, l)) return null
+    }
+    // Single unbound field with no keeps → projected filters; need multi-arg or keeps.
+    if (paths.isEmpty()) return null
+    if (paths.size == 1 && keep.isEmpty()) return null
+    val tmp = allocTlaName(collectionBinderBase(set), taken)
+    return StructInSetBind(tmp, set, paths, keep)
+}
+
+/** `filter(…).length > 0` / `>= 1` (either side). */
+private fun lengthGtZeroFilterCall(expr: ExprNode): MethodCallExprNode? {
+    val e = unwrapParen(expr)
+    if (e !is BinaryOpExprNode) return null
+    val op = e.op()
+    val lhs = unwrapParen(e.lhsOperand())
+    val rhs = unwrapParen(e.rhsOperand())
+    fun isZero(n: ExprNode) = n is LiteralValueExprNode && n.literalText() == "0"
+    fun isOne(n: ExprNode) = n is LiteralValueExprNode && n.literalText() == "1"
+    return when {
+        (op == ">" && isZero(rhs)) || (op == ">=" && isOne(rhs)) -> lengthFilterCall(lhs)
+        (op == "<" && isZero(lhs)) || (op == "<=" && isOne(lhs)) -> lengthFilterCall(rhs)
+        else -> null
+    }
+}
+
+/** `m.msg.term` / `m.dest` → path relative to hof param `m`. */
+private fun fieldPathFromParam(expr: ExprNode, param: String): List<String>? {
+    val parts = mutableListOf<String>()
+    var cur = unwrapParen(expr)
+    while (true) {
+        when (cur) {
+            is MemberAccessExprNode -> {
+                parts.add(0, cur.fieldName)
+                cur = unwrapParen(cur.baseExpr)
+            }
+            is FieldAccessOnExprNode -> {
+                parts.addAll(0, cur.fieldPath)
+                cur = unwrapParen(cur.baseExpr)
+            }
+            is FieldAccessExprNode -> {
+                if (cur.baseSymbol != param) return null
+                return cur.fieldPath + parts
+            }
+            is SymbolValueExprNode -> {
+                if (cur.symbol != param) return null
+                return parts.ifEmpty { null }
+            }
+            else -> return null
+        }
     }
 }
 

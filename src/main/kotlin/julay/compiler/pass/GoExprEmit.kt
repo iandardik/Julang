@@ -539,6 +539,7 @@ fun goBuiltinCall(
     "trim" -> "strings.TrimSpace(${argStrs[0]})"
     "startsWith" -> "strings.HasPrefix(${argStrs[0]}, ${argStrs[1]})"
     "println" -> "julay.Println(${argStrs[0]})"
+    "writeFile" -> "julay.WriteFile(${argStrs[0]}, ${argStrs[1]})"
     "exitProgram" -> "julay.ExitProgram(${argStrs[0]})"
     "readln" -> "julay.Readln()"
     "readFile" ->

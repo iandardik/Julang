@@ -80,7 +80,7 @@ Circular AG uses comma slots: `<P, A> C1 <G>` / `<G> C2 <A, Safe>` (A/G fluent).
 Pure / expression helpers: `length` · `max` · `min` · `parseInt` · `startsWith` · `split` · `trim` · `portFromUrl`  
 (`split` / `trim` / `portFromUrl`: not for guards)
 
-Effectful: `serveHttp` · `doHttpRequest` · `setTimer` · `cancelTimer` · `println` · `readln` · `readFile` · `exitProgram(code)` · `delaySeconds` · `delayMillis`  
+Effectful: `serveHttp` · `doHttpRequest` · `setTimer` · `cancelTimer` · `println` · `readln` · `readFile` · `writeFile` · `exitProgram(code)` · `delaySeconds` · `delayMillis`  
 (`cancelTimer`: transitions only; `setTimer` / `serveHttp` also OK in constructor `after:`)  
 (`serveHttp(port, Class.ctor ~> Class.action)` — see [Parent/child inference](children.md#http-handlers))
 

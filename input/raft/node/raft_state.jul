@@ -1,0 +1,360 @@
+import julay.funlib.length
+import julay.funlib.listOf
+import julay.funlib.mapOf
+import julay.funlib.setOf
+import julay.funlib.max
+import julay.funlib.min
+import julay.funlib.writeFile
+import julay.funlib.parseInt
+import node.lib.Node
+import node.lib.Entry
+import node.lib.Value
+import node.lib.CfgPair
+import node.lib.parseCfg
+import node.lib.emptyNode
+import node.lib.noneVoted
+import node.lib.persistPath
+import node.lib.encodePersist
+import node.lib.entryTermAt
+import node.lib.entryValueAt
+import node.lib.lastLogTermOf
+import node.lib.maxBatchEntries
+import node.lib.batchForPeer
+import node.lib.applyAppendEntries
+import node.lib.aeConflictIndex
+import node.lib.aeConflictTerm
+import node.lib.nodeById
+import node.lib.VoteRequestData
+import node.lib.AppendEntriesData
+import node.lib.committedPrefix
+
+/*
+ * Raft durable + volatile state hub. Service API mirrors paper steps.
+ * Durable fields (term, votedFor, log) are written via writeFile after mutations.
+ */
+export static proc RaftState {
+    const me : Node
+    const cluster : List<Node>
+    const statePath : String
+    var currentTerm : Int
+    var votedFor : Int
+    var log : List<Entry>
+    var commitIndex : Int
+    var state : String
+    var votesGranted : Set<Int>
+    var votesResponded : Set<Int>
+    var knownLeader : Node
+    var nextIndex : Map<Int, Int>
+    var matchIndex : Map<Int, Int>
+    var loaded : Boolean
+
+    constructor initially(args : List<String>) {
+        transit:
+            let id : Int := parseInt(args[2])
+            let cfg : CfgPair := parseCfg(args[1], id)
+            me := cfg.me
+            cluster := cfg.cluster
+            statePath := persistPath(id)
+            currentTerm := 0
+            votedFor := noneVoted()
+            log := listOf<Entry>()
+            commitIndex := 0
+            state := "Follower"
+            votesGranted := setOf<Int>()
+            votesResponded := setOf<Int>()
+            knownLeader := emptyNode()
+            nextIndex := mapOf<Int, Int>()
+            matchIndex := mapOf<Int, Int>()
+            loaded := false
+        error:
+            (length(args) ~= 2) -> "usage: RaftNode <config_file> <node_id>"
+    }
+
+    /* getters */
+
+    service transition getClusterSize(size : Int) {
+        guard: size = cluster.length
+    }
+
+    service transition peerAt(idx : Int, peer : Node) {
+        guard: peer = cluster[idx]
+    }
+
+    service transition getRole(role : String, term : Int) {
+        guard: role = state & term = currentTerm
+    }
+
+    service transition getKnownLeader(leader : Node) {
+        guard: leader = knownLeader
+    }
+
+    service transition getCommitBlob(blob : String) {
+        guard: blob = committedPrefix(log, commitIndex)
+    }
+
+    service transition isLeader(leader : Boolean) {
+        guard: loaded & leader = (state = "Leader")
+    }
+
+    /* restore from disk (PersistBoot); once */
+    service transition restoreDurable(term : Int, vf : Int, entries : List<Entry>) {
+        guard: ~loaded
+        transit:
+            currentTerm := term
+            votedFor := vf
+            log := entries
+            loaded := true
+    }
+
+    /* Election timeout: Follower/Candidate → new Candidate term */
+    service transition electionTimeout() {
+        guard: loaded & state in setOf("Follower", "Candidate")
+        transit:
+            let newTerm : Int := currentTerm + 1
+            currentTerm := newTerm
+            state := "Candidate"
+            votedFor := me.id
+            votesGranted := setOf(me.id)
+            votesResponded := setOf(me.id)
+            knownLeader := emptyNode()
+        after:
+            writeFile(statePath, encodePersist(currentTerm, votedFor, log))
+    }
+
+    transition requestVote(target : Node, rvData : VoteRequestData) {
+        guard:
+            & state = "Candidate"
+            & rvData = VoteRequestData {
+                term := currentTerm,
+                candidateId := me.id,
+                lastLogIndex := length(log),
+                lastLogTerm := lastLogTermOf(log)
+            }
+    }
+
+    /* Enabled whenever Candidate so BecomeLeaderWatch never spins. */
+    service transition becomeLeader() {
+        guard: state = "Candidate"
+        transit:
+            if (length(votesGranted) * 2 > length(cluster)) {
+                let peerIds : Set<Int> := cluster.filter(peer -> peer.id ~= me.id).map(peer -> peer.id).toSet()
+                state := "Leader"
+                knownLeader := me
+                nextIndex := peerIds.associateWith(pid -> length(log) + 1)
+                matchIndex := peerIds.associateWith(pid -> 0)
+            }
+    }
+
+    transition appendEntries(target : Node, aeData : AppendEntriesData) {
+        guard:
+            & state = "Leader"
+            & aeData = AppendEntriesData {
+                term := currentTerm,
+                leaderId := me.id,
+                prevLogIndex := nextIndex[target.id] - 1,
+                prevLogTerm := if (nextIndex[target.id] - 1 > 0) {
+                    entryTermAt(log, nextIndex[target.id] - 1)
+                } else {
+                    0
+                },
+                entries := batchForPeer(log, nextIndex[target.id], maxBatchEntries()),
+                entriesLen := length(batchForPeer(log, nextIndex[target.id], maxBatchEntries())),
+                leaderCommit := commitIndex
+            }
+    }
+
+    service transition clientAppend(value : Value, idx : Int) {
+        guard:
+            & state = "Leader"
+            & idx = length(log) + 1
+        transit:
+            log := log + listOf(Entry { term := currentTerm, value := value })
+        after:
+            writeFile(statePath, encodePersist(currentTerm, votedFor, log))
+    }
+
+    /* True iff idx is covered by commitIndex (quorum-committed on this node). */
+    service transition isCommitted(idx : Int, committed : Boolean) {
+        guard: committed = (commitIndex >= idx)
+    }
+
+    service transition handleRequestVoteRequest(
+        inTerm : Int,
+        candidateId : Int,
+        lastLogIndex : Int,
+        lastLogTerm : Int,
+        outTerm : Int,
+        voteGranted : Boolean
+    ) {
+        /* Inline guard exprs (no outer lets) so TLA LET scoping stays valid. */
+        guard:
+            & outTerm = if (inTerm > currentTerm) { inTerm } else { currentTerm }
+            & voteGranted = (inTerm = (if (inTerm > currentTerm) { inTerm } else { currentTerm })
+                & ((if (inTerm > currentTerm) { noneVoted() } else { votedFor }) = noneVoted()
+                    | (if (inTerm > currentTerm) { noneVoted() } else { votedFor }) = candidateId)
+                & ((lastLogTerm > lastLogTermOf(log))
+                    | (lastLogTerm = lastLogTermOf(log) & lastLogIndex >= length(log))))
+        transit:
+            let higher : Boolean := inTerm > currentTerm
+            let term : Int := if (higher) { inTerm } else { currentTerm }
+            let vf : Int := if (higher) { noneVoted() } else { votedFor }
+            let myLastTerm : Int := lastLogTermOf(log)
+            let logOk : Boolean := (lastLogTerm > myLastTerm)
+                | (lastLogTerm = myLastTerm & lastLogIndex >= length(log))
+            let canVote : Boolean := inTerm = term
+                & (vf = noneVoted() | vf = candidateId)
+                & logOk
+            currentTerm := term
+            votedFor := if (canVote) { candidateId } else { vf }
+            if (higher | canVote) {
+                state := "Follower"
+            }
+            if (higher) {
+                votesGranted := setOf<Int>()
+                votesResponded := setOf<Int>()
+                knownLeader := emptyNode()
+            }
+        after:
+            writeFile(statePath, encodePersist(currentTerm, votedFor, log))
+    }
+
+    service transition handleRequestVoteResponse(peer : Node, term : Int, granted : Boolean) {
+        guard: true
+        transit:
+            if (term > currentTerm) {
+                currentTerm := term
+                votedFor := noneVoted()
+                state := "Follower"
+                votesGranted := setOf<Int>()
+                votesResponded := setOf<Int>()
+                knownLeader := emptyNode()
+            } else {
+                if (state = "Candidate" & term = currentTerm) {
+                    votesResponded := votesResponded + setOf(peer.id)
+                    if (granted) {
+                        votesGranted := votesGranted + setOf(peer.id)
+                    }
+                }
+            }
+        after:
+            writeFile(statePath, encodePersist(currentTerm, votedFor, log))
+    }
+
+    service transition handleAppendEntriesRequest(
+        inTerm : Int,
+        leaderId : Int,
+        prevLogIndex : Int,
+        prevLogTerm : Int,
+        entries : List<Entry>,
+        leaderCommit : Int,
+        outTerm : Int,
+        success : Boolean,
+        matchIdx : Int,
+        conflictTerm : Int
+    ) {
+        guard:
+            & outTerm = if (inTerm > currentTerm) { inTerm } else { currentTerm }
+            & success = (inTerm = (if (inTerm > currentTerm) { inTerm } else { currentTerm })
+                & ((prevLogIndex = 0)
+                    | (prevLogIndex >= 1 & prevLogIndex <= length(log)
+                        & entryTermAt(log, prevLogIndex) = prevLogTerm)))
+            & (matchIdx = if (inTerm = (if (inTerm > currentTerm) { inTerm } else { currentTerm })
+                    & ((prevLogIndex = 0)
+                        | (prevLogIndex >= 1 & prevLogIndex <= length(log)
+                            & entryTermAt(log, prevLogIndex) = prevLogTerm))) {
+                prevLogIndex + length(entries)
+            } else {
+                if (inTerm < (if (inTerm > currentTerm) { inTerm } else { currentTerm })) {
+                    0
+                } else {
+                    aeConflictIndex(log, prevLogIndex)
+                }
+            })
+            & (conflictTerm = if (inTerm = (if (inTerm > currentTerm) { inTerm } else { currentTerm })
+                    & ((prevLogIndex = 0)
+                        | (prevLogIndex >= 1 & prevLogIndex <= length(log)
+                            & entryTermAt(log, prevLogIndex) = prevLogTerm))) {
+                0
+            } else {
+                if (inTerm < (if (inTerm > currentTerm) { inTerm } else { currentTerm })) {
+                    0
+                } else {
+                    aeConflictTerm(log, prevLogIndex)
+                }
+            })
+        transit:
+            let higher : Boolean := inTerm > currentTerm
+            let term : Int := if (higher) { inTerm } else { currentTerm }
+            let logMatch : Boolean := (prevLogIndex = 0)
+                | (prevLogIndex >= 1 & prevLogIndex <= length(log)
+                    & entryTermAt(log, prevLogIndex) = prevLogTerm)
+            let ok : Boolean := inTerm = term & logMatch
+            let applied : List<Entry> := if (ok & length(entries) > 0) {
+                applyAppendEntries(log, prevLogIndex, entries)
+            } else {
+                log
+            }
+            let newCommit : Int := if (ok & leaderCommit > commitIndex) {
+                min(leaderCommit, length(applied))
+            } else {
+                commitIndex
+            }
+            currentTerm := term
+            votedFor := if (higher) { noneVoted() } else { votedFor }
+            votesGranted := if (higher) { setOf<Int>() } else { votesGranted }
+            votesResponded := if (higher) { setOf<Int>() } else { votesResponded }
+            log := applied
+            state := if (ok | higher) { "Follower" } else { state }
+            knownLeader := if (ok) { nodeById(cluster, leaderId) } else { knownLeader }
+            commitIndex := newCommit
+        after:
+            writeFile(statePath, encodePersist(currentTerm, votedFor, log))
+    }
+
+    service transition handleAppendEntriesResponse(
+        peer : Node,
+        inTerm : Int,
+        success : Boolean,
+        matchIdx : Int,
+        conflictTerm : Int
+    ) {
+        let higher : Boolean := inTerm > currentTerm
+        let havePeer : Boolean := peer.id in nextIndex.keys
+        let apply : Boolean := ~higher & state = "Leader" & inTerm = currentTerm & havePeer
+        let curNext : Int := if (havePeer) { nextIndex[peer.id] } else { 1 }
+        let curMatch : Int := if (havePeer) { matchIndex[peer.id] } else { 0 }
+        let backOff : Int := if (conflictTerm > 0) { matchIdx + 1 } else { curNext - 1 }
+        let newNext : Int := if (success) { max(matchIdx + 1, curNext) } else { max(1, backOff) }
+        let newMatch : Int := if (success) { max(matchIdx, curMatch) } else { curMatch }
+        guard: true
+        transit:
+            currentTerm := if (higher) { inTerm } else { currentTerm }
+            votedFor := if (higher) { noneVoted() } else { votedFor }
+            state := if (higher) { "Follower" } else { state }
+            votesGranted := if (higher) { setOf<Int>() } else { votesGranted }
+            votesResponded := if (higher) { setOf<Int>() } else { votesResponded }
+            knownLeader := if (higher) { emptyNode() } else { knownLeader }
+            if (apply) {
+                nextIndex[peer.id] := newNext
+                matchIndex[peer.id] := if (success) { newMatch } else { curMatch }
+            }
+        after:
+            writeFile(statePath, encodePersist(currentTerm, votedFor, log))
+    }
+
+    /* Always enabled for Leader so CommitWatch never spins on a disabled sync. */
+    service transition advanceCommitIndex() {
+        guard: state = "Leader"
+        transit:
+            let can : Boolean := commitIndex + 1 <= length(log)
+                & entryTermAt(log, commitIndex + 1) = currentTerm
+                & let (agree : Int := 1 + matchIndex.keys.filter(pid ->
+                    matchIndex[pid] >= commitIndex + 1).length) {
+                    agree * 2 > length(cluster)
+                }
+            if (can) {
+                commitIndex := commitIndex + 1
+            }
+    }
+
+}

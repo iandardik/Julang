@@ -1,0 +1,141 @@
+import julay.funlib.setOf
+import julay.funlib.setTimer
+import node.lib.Node
+import node.lib.Value
+import node.lib.emptyNode
+import node.lib.AppendResult
+import node.lib.GetResult
+
+export proc ClientOps := Append || Get
+
+/*
+ * Append: leader logs the entry, nudges replication, then waits until
+ * commitIndex covers the new index before returning OK to the client.
+ */
+proc Append {
+    const value : Value
+    var step : String
+    var leader : Node
+    var idx : Int
+
+    constructor append(value : Value) {
+        transit:
+            value := value
+            step := "role"
+            leader := emptyNode()
+            idx := 0
+    }
+
+    client transition isLeader(leader : Boolean) {
+        guard: step = "role"
+        transit:
+            step := if (leader) { "doAppend" } else { "redirect" }
+    }
+
+    client transition clientAppend(value : Value, idx : Int) {
+        guard:
+            & step = "doAppend"
+            & value = this.value
+        transit:
+            this.idx := idx
+            step := "nudge"
+    }
+
+    client transition nudgeHeartbeat() {
+        guard: step = "nudge"
+        transit:
+            step := "waitCommit"
+        after:
+            setTimer("appendCommitPoll", 2)
+    }
+
+    timer transition appendCommitPoll() {
+        guard: step = "waitCommit"
+        transit:
+            step := "poll"
+    }
+
+    client transition isCommitted(idx : Int, committed : Boolean) {
+        guard:
+            & step = "poll"
+            & idx = this.idx
+        transit:
+            step := if (committed) { "ok" } else { "armWait" }
+    }
+
+    internal transition rearmCommitPoll() {
+        guard: step = "armWait"
+        transit:
+            step := "waitCommit"
+        after:
+            setTimer("appendCommitPoll", 2)
+    }
+
+    client transition getKnownLeader(leader : Node) {
+        guard: step = "redirect"
+        transit:
+            this.leader := leader
+            step := "redirDone"
+    }
+
+    return appendDone(result : AppendResult) {
+        guard:
+            & step in setOf("ok", "redirDone")
+            & result = if (step = "ok") {
+                AppendResult { kind := "ok", leaderUrl := "", index := idx }
+            } else {
+                if (leader.url ~= "") {
+                    AppendResult { kind := "redirect", leaderUrl := leader.url, index := 0 }
+                } else {
+                    AppendResult { kind := "noLeader", leaderUrl := "", index := 0 }
+                }
+            }
+    }
+}
+
+proc Get {
+    var step : String
+    var leader : Node
+    var blob : String
+
+    constructor get() {
+        transit:
+            step := "role"
+            leader := emptyNode()
+            blob := ""
+    }
+
+    client transition isLeader(leader : Boolean) {
+        guard: step = "role"
+        transit:
+            step := if (leader) { "blob" } else { "redirect" }
+    }
+
+    client transition getCommitBlob(blob : String) {
+        guard: step = "blob"
+        transit:
+            this.blob := blob
+            step := "ok"
+    }
+
+    client transition getKnownLeader(leader : Node) {
+        guard: step = "redirect"
+        transit:
+            this.leader := leader
+            step := "redirDone"
+    }
+
+    return getDone(result : GetResult) {
+        guard:
+            & step in setOf("ok", "redirDone")
+            & result = if (step = "ok") {
+                GetResult { kind := "ok", leaderUrl := "", values := blob }
+            } else {
+                if (leader.url ~= "") {
+                    GetResult { kind := "redirect", leaderUrl := leader.url, values := "" }
+                } else {
+                    GetResult { kind := "noLeader", leaderUrl := "", values := "" }
+                }
+            }
+    }
+}

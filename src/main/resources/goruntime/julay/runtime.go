@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -51,6 +52,35 @@ func ExitProgram(code int) {
 // Println wraps fmt.Println for Julay println.
 func Println(s string) {
 	fmt.Println(s)
+}
+
+// WriteFile atomically writes contents to path (temp file + rename).
+// Creates parent directories as needed. Julay writeFile(path, contents).
+func WriteFile(path string, contents string) {
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			panic(err)
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".julay-write-*")
+	if err != nil {
+		panic(err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(contents); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		panic(err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		panic(err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		panic(err)
+	}
 }
 
 // Readln reads one line from stdin (without trailing newline).

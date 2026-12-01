@@ -195,6 +195,26 @@ object FunBuiltinRegistry {
         z3Codegen = { _ -> throw RuntimeException("Function \"println\" cannot be used in guards") },
     )
 
+    private val writeFileBuiltin = FunBuiltin(
+        name = "writeFile",
+        arity = 2,
+        returnType = null,
+        checkArgs = { argTypes ->
+            when {
+                argTypes.size != 2 -> "Expected function \"writeFile\" to take 2 argument(s) but got ${argTypes.size}"
+                argTypes[0] !is StringType ->
+                    "Expected first argument of \"writeFile\" to have a String type but got ${argTypes[0]}"
+                argTypes[1] !is StringType ->
+                    "Expected second argument of \"writeFile\" to have a String type but got ${argTypes[1]}"
+                else -> null
+            }
+        },
+        kotlinCodegen = { args ->
+            "java.io.File(${args[0]}).apply { parentFile?.mkdirs(); writeText(${args[1]}) }"
+        },
+        z3Codegen = { _ -> throw RuntimeException("Function \"writeFile\" cannot be used in guards") },
+    )
+
     private val exitProgramBuiltin = FunBuiltin(
         name = "exitProgram",
         arity = 1,
@@ -434,6 +454,7 @@ object FunBuiltinRegistry {
         startsWithBuiltin.name to startsWithBuiltin,
         doHttpRequestBuiltin.name to doHttpRequestBuiltin,
         printlnBuiltin.name to printlnBuiltin,
+        writeFileBuiltin.name to writeFileBuiltin,
         exitProgramBuiltin.name to exitProgramBuiltin,
         readlnBuiltin.name to readlnBuiltin,
         delaySecondsBuiltin.name to delaySecondsBuiltin,

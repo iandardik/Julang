@@ -1,49 +1,24 @@
 #!/usr/bin/env bash
-# Start one RaftNode process per URL in the cluster config (background).
-#
-# Usage: ./start_cluster.sh [configPath]
-#
-# Requires RaftNode.jar (compile input/raft/main.jul), or set RAFT_NODE_JAR.
-# PIDs are written to .raft-pids next to the config file.
-
 set -euo pipefail
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RAFT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$RAFT_DIR/../.." && pwd)"
 CONFIG="${1:-$RAFT_DIR/cluster.conf}"
 PIDFILE="$(dirname "$CONFIG")/.raft-pids"
 LOGDIR="$(dirname "$CONFIG")"
+DATADIR="$(dirname "$CONFIG")/raft-data"
 
-# Prefer a real JDK over macOS /usr/bin/java stub.
-if [[ -z "${JAVA:-}" ]]; then
-  if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
-    JAVA="$JAVA_HOME/bin/java"
-  elif [[ -x /Library/Java/JavaVirtualMachines/jdk-18.0.2.1.jdk/Contents/Home/bin/java ]]; then
-    JAVA=/Library/Java/JavaVirtualMachines/jdk-18.0.2.1.jdk/Contents/Home/bin/java
-  else
-    JAVA=java
-  fi
-fi
-
-if [[ -n "${RAFT_NODE_JAR:-}" ]]; then
-  JAR="$RAFT_NODE_JAR"
-elif [[ -f "$RAFT_DIR/RaftNode.jar" ]]; then
-  JAR="$RAFT_DIR/RaftNode.jar"
-elif [[ -f "$RAFT_DIR/../../RaftNode.jar" ]]; then
-  JAR="$RAFT_DIR/../../RaftNode.jar"
-elif [[ -f "$PWD/RaftNode.jar" ]]; then
-  JAR="$PWD/RaftNode.jar"
+if [[ -n "${RAFT_NODE_BIN:-}" ]]; then
+  BIN="$RAFT_NODE_BIN"
+elif [[ -x "$RAFT_DIR/RaftNode" ]]; then
+  BIN="$RAFT_DIR/RaftNode"
+elif [[ -x "$REPO_ROOT/RaftNode" ]]; then
+  BIN="$REPO_ROOT/RaftNode"
 else
-  echo "error: RaftNode.jar not found; compile input/raft/main.jul or set RAFT_NODE_JAR" >&2
+  echo "error: RaftNode not found; run input/raft/scripts/compile.sh" >&2
   exit 1
 fi
 
-if [[ ! -f "$CONFIG" ]]; then
-  echo "error: config not found: $CONFIG" >&2
-  exit 1
-fi
-
-# Parse config the same way as Julay: trim, skip blanks and # comments.
 URLS=()
 while IFS= read -r line || [[ -n "$line" ]]; do
   trimmed="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -51,26 +26,26 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$trimmed" == \#* ]] && continue
   URLS+=("$trimmed")
 done < "$CONFIG"
-
 N="${#URLS[@]}"
-if [[ "$N" -eq 0 ]]; then
-  echo "error: no node URLs in $CONFIG" >&2
-  exit 1
-fi
+[[ "$N" -gt 0 ]] || { echo "error: no URLs in $CONFIG" >&2; exit 1; }
 
 CONFIG_ABS="$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")"
-
+mkdir -p "$DATADIR"
 : > "$PIDFILE"
-echo "Starting $N RaftNode(s) from $CONFIG_ABS using $JAR"
+echo "Starting $N RaftNode(s) from $CONFIG_ABS"
 
 i=1
 while [[ "$i" -le "$N" ]]; do
+  state="$DATADIR/node-$i.state"
+  if [[ ! -f "$state" ]]; then
+    printf 'term=0\nvotedFor=0\nlog=\n' > "$state"
+  fi
   log="$LOGDIR/raft-node-$i.log"
-  "$JAVA" -jar "$JAR" "$CONFIG_ABS" "$i" >"$log" 2>&1 &
+  # Run with cwd=LOGDIR so raft-data/ relative persist paths resolve
+  ( cd "$LOGDIR" && "$BIN" "$CONFIG_ABS" "$i" >"$log" 2>&1 ) &
   pid=$!
   echo "$pid" >> "$PIDFILE"
   echo "  node $i (${URLS[$((i - 1))]}) pid=$pid log=$log"
   i=$((i + 1))
 done
-
 echo "PIDs written to $PIDFILE"

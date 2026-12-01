@@ -1,0 +1,224 @@
+import julay.funlib.setTimer
+import julay.funlib.cancelTimer
+import julay.funlib.parseInt
+import julay.funlib.length
+import node.lib.Node
+import node.lib.emptyNode
+import node.lib.VoteRequestData
+
+export proc Election := ElectionDriver || BecomeLeaderWatch
+
+/*
+ * Election timeout timer. On fire: bump term via RaftState, then spawn a vote round.
+ * Timeout is staggered by node id so split votes resolve.
+ */
+static proc ElectionDriver {
+    var step : String
+    var timeoutMs : Int
+
+    constructor initially(args : List<String>) {
+        transit:
+            step := "wait"
+            timeoutMs := 120 + parseInt(args[2]) * 80
+        error:
+            (length(args) ~= 2) -> "usage: RaftNode <config_file> <node_id>"
+        after:
+            setTimer("electionTick", timeoutMs)
+    }
+
+    timer transition electionTick() {
+        guard: step = "wait"
+        transit:
+            step := "check"
+    }
+
+    client transition getRole(role : String, term : Int) {
+        guard: step = "check"
+        transit:
+            step := if (role = "Leader") { "arm" } else { "elect" }
+    }
+
+    internal transition armLeader() {
+        guard: step = "arm"
+        transit:
+            step := "wait"
+        after:
+            setTimer("electionTick", timeoutMs)
+    }
+
+    client transition electionTimeout() {
+        guard: step = "elect"
+        transit:
+            step := "spawnVotes"
+    }
+
+    transition requestVotesRound() {
+        guard: step = "spawnVotes"
+        transit:
+            step := "waitRound"
+    }
+
+    transition votesRoundDone() {
+        guard: step = "waitRound"
+        transit:
+            step := "wait"
+        after:
+            setTimer("electionTick", timeoutMs)
+    }
+
+    /* AE receipt resets the election timer (HandleRpc is the client). */
+    service transition gotHeartbeat() {
+        guard: true
+        transit:
+            step := "wait"
+        after:
+            cancelTimer("electionTick")
+            setTimer("electionTick", timeoutMs)
+    }
+}
+
+static proc BecomeLeaderWatch {
+    var step : String
+
+    constructor initially(args : List<String>) {
+        transit:
+            step := "wait"
+        after:
+            setTimer("leaderWatchTick", 30)
+    }
+
+    timer transition leaderWatchTick() {
+        guard: step = "wait"
+        transit:
+            step := "check"
+    }
+
+    client transition getRole(role : String, term : Int) {
+        guard: step = "check"
+        transit:
+            step := if (role = "Candidate") { "try" } else { "arm" }
+    }
+
+    client transition becomeLeader() {
+        guard: step = "try"
+        transit:
+            step := "wait"
+        after:
+            setTimer("leaderWatchTick", 30)
+    }
+
+    internal transition armOther() {
+        guard: step = "arm"
+        transit:
+            step := "wait"
+        after:
+            setTimer("leaderWatchTick", 30)
+    }
+}
+
+/*
+ * One election's worth of RequestVote RPCs to every other peer.
+ */
+export proc VoteFanout {
+    var step : String
+    var me : Node
+    var clusterSize : Int
+    var peerIdx : Int
+    var peer : Node
+    var rvData : VoteRequestData
+    var replyTerm : Int
+    var replyGranted : Boolean
+
+    constructor requestVotesRound() {
+        transit:
+            step := "me"
+            me := emptyNode()
+            clusterSize := 0
+            peerIdx := 1
+            peer := emptyNode()
+            rvData := VoteRequestData {
+                term := 0,
+                candidateId := 0,
+                lastLogIndex := 0,
+                lastLogTerm := 0
+            }
+            replyTerm := 0
+            replyGranted := false
+    }
+
+    client transition getMyInfo(myInfo : Node) {
+        guard: step = "me"
+        transit:
+            me := myInfo
+            step := "size"
+    }
+
+    client transition getClusterSize(size : Int) {
+        guard: step = "size"
+        transit:
+            clusterSize := size
+            peerIdx := 1
+            step := "peer"
+    }
+
+    client transition peerAt(idx : Int, peer : Node) {
+        guard:
+            & step = "peer"
+            & idx = peerIdx
+            & peerIdx <= clusterSize
+        transit:
+            this.peer := peer
+            step := if (peer.id = me.id) { "skip" } else { "vote" }
+    }
+
+    internal transition skipSelf() {
+        guard: step = "skip"
+        transit:
+            step := if (peerIdx + 1 > clusterSize) { "done" } else { "peer" }
+            peerIdx := peerIdx + 1
+    }
+
+    transition requestVote(target : Node, rvData : VoteRequestData) {
+        guard:
+            & step = "vote"
+            & target = peer
+        transit:
+            this.rvData := rvData
+            step := "send"
+    }
+
+    /* Syncs with RpcOut / PerfectNet send. */
+    transition sendRequestVote(target : Node, rvData : VoteRequestData) {
+        guard:
+            & step = "send"
+            & target = peer
+            & rvData = this.rvData
+        transit:
+            step := "await"
+    }
+
+    transition voteReply(peer : Node, term : Int, granted : Boolean) {
+        guard:
+            & step = "await"
+            & peer = this.peer
+        transit:
+            replyTerm := term
+            replyGranted := granted
+            step := "apply"
+    }
+
+    client transition handleRequestVoteResponse(peer : Node, term : Int, granted : Boolean) {
+        guard:
+            & step = "apply"
+            & peer = this.peer
+            & term = replyTerm
+            & granted = replyGranted
+        transit:
+            step := if (peerIdx + 1 > clusterSize) { "done" } else { "peer" }
+            peerIdx := peerIdx + 1
+    }
+
+    return votesRoundDone() {
+        guard: step = "done"
+    }
+}

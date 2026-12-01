@@ -1,4 +1,4 @@
-import julay.funlib.httpRequest
+import julay.funlib.doHttpRequest
 import julay.funlib.length
 import julay.funlib.split
 import julay.funlib.startsWith
@@ -6,14 +6,13 @@ import julay.funlib.exitProgram
 import julay.funlib.println
 
 /*
- * Raft client — CLI:
+ * RaftClient CLI:
  *   <nodeUrl> append <value>
  *   <nodeUrl> get
  *
- * Prints every response; on 303 LEADER <url>, retries once against the leader.
+ * On 303 LEADER <url>, retries once against that URL.
  */
-
-proc RaftClientLogic {
+static proc RaftClientLogic {
     const command : String
     const value : String
     const path : String
@@ -28,19 +27,22 @@ proc RaftClientLogic {
         transit:
             targetUrl := args[1]
             command := args[2]
-            value := if (length(args) > 2) args[3] else ""
-            path := if (args[2] = "append") "/client/append" else "/client/get"
-            reqBody := if (args[2] = "append") args[3] else ""
+            value := if (length(args) > 2) { args[3] } else { "" }
+            path := if (args[2] = "append") { "/client/append" } else { "/client/get" }
+            reqBody := if (args[2] = "append") { args[3] } else { "" }
             respBody := ""
             respCode := 0
             retried := false
             step := "send"
+        error:
+            (length(args) < 2) -> "usage: RaftClient <nodeUrl> append|get ..."
+            (args[2] = "append" & length(args) < 3) -> "usage: RaftClient <nodeUrl> append <value>"
     }
 
     internal transition doRequest() {
         guard: step = "send"
         transit:
-            let resp : HttpClientResponse := httpRequest(HttpClientRequest {
+            let resp : HttpClientResponse := doHttpRequest(HttpClientRequest {
                 url := targetUrl + path,
                 method := "POST",
                 body := reqBody
@@ -54,7 +56,7 @@ proc RaftClientLogic {
         guard: step = "print"
         transit: step := "afterPrint"
         after:
-            println("" + respCode + " " + respBody)
+            println("" + (respCode + "") + " " + respBody)
     }
 
     internal transition retryLeader() {
@@ -78,4 +80,4 @@ proc RaftClientLogic {
     }
 }
 
-export proc Client := RaftClientLogic
+export proc RaftClient := RaftClientLogic

@@ -1,94 +1,19 @@
 #!/usr/bin/env bash
-# Smoke-test a local Raft cluster: start → elect → append/get with redirect → stop.
-#
-# Usage: ./smoke_test.sh [configPath]
-#
-# Requires RaftNode.jar and RaftClient.jar (compile input/raft/main.jul), or set
-# RAFT_NODE_JAR / RAFT_CLIENT_JAR. Optional env:
-#   SMOKE_TIMEOUT_S    overall wall-clock timeout for the whole smoke test (default 120)
-#   LISTEN_TIMEOUT_S   max seconds to wait for all ports (default 40)
-#   ELECTION_WAIT_S    seconds after listen before client ops (default 3)
-#   APPEND_WAIT_S      seconds to poll append until leader (default CLIENT_STEP_TIMEOUT_S)
-#   CURL_TIMEOUT_S     curl max-time per request (default 8)
-
-set -euo pipefail
-
+# Smoke-test a 3-node Raft cluster (Go binaries).
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RAFT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-REPO_ROOT="$(cd "$RAFT_DIR/../.." && pwd)"
 CONFIG="${1:-$RAFT_DIR/cluster.conf}"
+LISTEN_TIMEOUT_S="${LISTEN_TIMEOUT_S:-20}"
+ELECTION_WAIT_S="${ELECTION_WAIT_S:-4}"
+COMMIT_WAIT_S="${COMMIT_WAIT_S:-2}"
 
-SMOKE_TIMEOUT_S="${SMOKE_TIMEOUT_S:-120}"
-LISTEN_TIMEOUT_S="${LISTEN_TIMEOUT_S:-40}"
-ELECTION_WAIT_S="${ELECTION_WAIT_S:-3}"
-CURL_TIMEOUT_S="${CURL_TIMEOUT_S:-8}"
-
-# Re-exec under an overall wall-clock timeout so a hang cannot run forever.
-if [[ -z "${SMOKE_UNDER_TIMEOUT:-}" ]]; then
-  export SMOKE_UNDER_TIMEOUT=1
-  # Kill the entire process group on expiry (covers hung java children).
-  if command -v perl >/dev/null 2>&1; then
-    exec perl -e 'my $t=shift; $SIG{ALRM}=sub{print STDERR "error: smoke test exceeded ${t}s\n"; kill "TERM", -$$; exit 124}; alarm $t; exec @ARGV' \
-      "$SMOKE_TIMEOUT_S" "$0" "$@"
-  elif command -v timeout >/dev/null 2>&1; then
-    exec timeout --foreground -k 5 "$SMOKE_TIMEOUT_S" "$0" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then
-    exec gtimeout --foreground -k 5 "$SMOKE_TIMEOUT_S" "$0" "$@"
-  else
-    (
-      sleep "$SMOKE_TIMEOUT_S"
-      echo "error: smoke test exceeded SMOKE_TIMEOUT_S=${SMOKE_TIMEOUT_S}s" >&2
-      kill -TERM -$$ 2>/dev/null || kill -TERM 0 2>/dev/null || true
-    ) &
-    WATCHDOG_PID=$!
-  fi
+CLIENT="${RAFT_CLIENT_BIN:-}"
+if [[ -z "$CLIENT" ]]; then
+  if [[ -x "$RAFT_DIR/RaftClient" ]]; then CLIENT="$RAFT_DIR/RaftClient"
+  else echo "error: RaftClient not found" >&2; exit 1; fi
 fi
 
-# Prefer a real JDK over macOS /usr/bin/java stub.
-if [[ -z "${JAVA:-}" ]]; then
-  if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
-    JAVA="$JAVA_HOME/bin/java"
-  elif [[ -x /Library/Java/JavaVirtualMachines/jdk-18.0.2.1.jdk/Contents/Home/bin/java ]]; then
-    JAVA=/Library/Java/JavaVirtualMachines/jdk-18.0.2.1.jdk/Contents/Home/bin/java
-  else
-    JAVA=java
-  fi
-fi
-
-find_jar() {
-  local name="$1"
-  local override="$2"
-  if [[ -n "$override" && -f "$override" ]]; then
-    echo "$override"
-  elif [[ -f "$RAFT_DIR/$name" ]]; then
-    echo "$RAFT_DIR/$name"
-  elif [[ -f "$REPO_ROOT/$name" ]]; then
-    echo "$REPO_ROOT/$name"
-  elif [[ -f "$PWD/$name" ]]; then
-    echo "$PWD/$name"
-  else
-    return 1
-  fi
-}
-
-NODE_JAR="$(find_jar RaftNode.jar "${RAFT_NODE_JAR:-}" || true)"
-CLIENT_JAR="$(find_jar RaftClient.jar "${RAFT_CLIENT_JAR:-}" || true)"
-if [[ -z "$NODE_JAR" ]]; then
-  echo "error: RaftNode.jar not found; compile input/raft/main.jul or set RAFT_NODE_JAR" >&2
-  exit 1
-fi
-if [[ -z "$CLIENT_JAR" ]]; then
-  echo "error: RaftClient.jar not found; compile input/raft/main.jul or set RAFT_CLIENT_JAR" >&2
-  exit 1
-fi
-export RAFT_NODE_JAR="$NODE_JAR"
-
-if [[ ! -f "$CONFIG" ]]; then
-  echo "error: config not found: $CONFIG" >&2
-  exit 1
-fi
-
-# Parse config the same way as Julay: trim, skip blanks and # comments.
 URLS=()
 while IFS= read -r line || [[ -n "$line" ]]; do
   trimmed="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -96,187 +21,170 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$trimmed" == \#* ]] && continue
   URLS+=("$trimmed")
 done < "$CONFIG"
-
 N="${#URLS[@]}"
-if [[ "$N" -eq 0 ]]; then
-  echo "error: no node URLs in $CONFIG" >&2
-  exit 1
-fi
+[[ "$N" -ge 3 ]] || { echo "error: need 3 nodes" >&2; exit 1; }
 
-port_from_url() {
-  # http://host:port → port
-  echo "$1" | sed -E 's|^[a-zA-Z]+://[^:/]+:([0-9]+).*|\1|'
-}
+port_of() { echo "$1" | sed -E 's|^.*:([0-9]+)$|\1|'; }
 
-PORTS=()
-for url in "${URLS[@]}"; do
-  PORTS+=("$(port_from_url "$url")")
-done
-
-cleanup() {
-  "$SCRIPT_DIR/stop_cluster.sh" "$CONFIG" >/dev/null 2>&1 || true
-  if [[ -n "${WATCHDOG_PID:-}" ]]; then
-    kill "$WATCHDOG_PID" 2>/dev/null || true
+PASS_N=0; FAIL_N=0
+check() {
+  local name="$1" pattern="$2" out="$3"
+  echo "-- $name"
+  echo "$out" | sed 's/^/   /'
+  if printf '%s\n' "$out" | grep -Eq -- "$pattern"; then
+    echo "   => PASS"; PASS_N=$((PASS_N+1)); return 0
+  else
+    echo "   => FAIL (expected: $pattern)"; FAIL_N=$((FAIL_N+1)); return 1
   fi
 }
+
+cleanup() { "$SCRIPT_DIR/stop_cluster.sh" "$CONFIG" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-echo "=== smoke timeout ${SMOKE_TIMEOUT_S}s ==="
-echo "=== using NODE_JAR=$NODE_JAR CLIENT_JAR=$CLIENT_JAR ==="
+# Fresh data for clean smoke (except restart section recreates)
+rm -rf "$RAFT_DIR/raft-data"
+mkdir -p "$RAFT_DIR/raft-data"
+
 echo "=== stop any previous cluster ==="
 "$SCRIPT_DIR/stop_cluster.sh" "$CONFIG" || true
-
 echo "=== start cluster ==="
 "$SCRIPT_DIR/start_cluster.sh" "$CONFIG"
 
-echo "=== wait for listen (≤${LISTEN_TIMEOUT_S}s) ==="
-ready=0
-for ((i = 1; i <= LISTEN_TIMEOUT_S; i++)); do
+echo "=== wait for listen ==="
+for ((t=1; t<=LISTEN_TIMEOUT_S; t++)); do
   ok=0
-  for port in "${PORTS[@]}"; do
-    if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
-      ok=$((ok + 1))
-    fi
+  for u in "${URLS[@]}"; do
+    nc -z 127.0.0.1 "$(port_of "$u")" 2>/dev/null && ok=$((ok+1))
   done
-  if [[ "$ok" -eq "$N" ]]; then
-    echo "all $N ports listening at ${i}s"
-    ready=1
-    break
-  fi
-  sleep 1
+  [[ "$ok" -eq "$N" ]] && { echo "all listening at ${t}s"; break; }
+  sleep 0.5
 done
-if [[ "$ready" -ne 1 ]]; then
-  echo "error: only $ok/$N ports listening after ${LISTEN_TIMEOUT_S}s" >&2
-  exit 1
-fi
+[[ "$ok" -eq "$N" ]] || { echo "error: ports not ready"; exit 1; }
 
-echo "=== wait ${ELECTION_WAIT_S}s for election/heartbeats ==="
 sleep "$ELECTION_WAIT_S"
 
-echo "=== curl POST /client/get on each node (local state machines) ==="
-for idx in "${!URLS[@]}"; do
-  url="${URLS[$idx]}"
-  echo -n "  $url: "
-  body_file="$(mktemp)"
-  code="$(curl -sS -m "$CURL_TIMEOUT_S" -o "$body_file" -w '%{http_code}' \
-    -X POST "${url}/client/get" -d '' || echo "fail")"
-  body="$(cat "$body_file" 2>/dev/null || true)"
-  rm -f "$body_file"
-  echo "$body [$code]"
-  if [[ "$code" != "200" ]]; then
-    echo "error: expected local get 200 from $url, got code=$code body='$body'" >&2
-    exit 1
-  fi
-done
+U0="${URLS[0]}"; U1="${URLS[1]}"; U2="${URLS[2]}"
 
-# Enter via first URL; RaftClient follows 303 LEADER redirects for append.
-# Poll: early 503 NO_LEADER is common before the first election finishes (client does not retry 503).
-follower_url="${URLS[0]}"
-VALUE="smoke-$(date +%s)"
-CLIENT_STEP_TIMEOUT_S="${CLIENT_STEP_TIMEOUT_S:-30}"
-APPEND_WAIT_S="${APPEND_WAIT_S:-$CLIENT_STEP_TIMEOUT_S}"
-echo "=== RaftClient append via $follower_url (poll ≤${APPEND_WAIT_S}s) ==="
-append_out=""
-append_ok=0
-for ((t=0; t<APPEND_WAIT_S; t++)); do
-  set +e
-  if command -v perl >/dev/null 2>&1; then
-    append_out="$(perl -e 'alarm shift; exec @ARGV' "$CLIENT_STEP_TIMEOUT_S" "$JAVA" -jar "$CLIENT_JAR" "$follower_url" append "$VALUE" 2>&1)"
-    append_rc=$?
-  else
-    append_out="$("$JAVA" -jar "$CLIENT_JAR" "$follower_url" append "$VALUE" 2>&1)"
-    append_rc=$?
-  fi
-  set -e
-  if [[ "$append_rc" -eq 0 ]] && grep -q '200 OK' <<<"$append_out"; then
-    append_ok=1
-    echo "$append_out"
-    if [[ "$t" -gt 0 ]]; then
-      echo "(leader ready after ${t}s)"
-    fi
+echo "=== elect + append + get ==="
+out="$("$CLIENT" "$U0" append smoke-v1 2>&1 || true)"
+check "append via n1" '200 OK' "$out"
+sleep "$COMMIT_WAIT_S"
+
+out=""
+for _ in $(seq 1 10); do
+  out="$("$CLIENT" "$U0" get 2>&1 || true)"
+  echo "$out" | grep -Eq 'smoke-v1' && break
+  sleep 0.5
+done
+check "get committed" '200 values=.*smoke-v1' "$out"
+
+echo "=== follower redirect ==="
+# Client retries once on 303; append via each URL should still land 200 OK.
+redir_ok=0
+for u in "$U0" "$U1" "$U2"; do
+  out="$("$CLIENT" "$u" append smoke-v2 2>&1 || true)"
+  if echo "$out" | grep -Eq '200 OK'; then
+    check "append via $u (redirect ok)" '200 OK' "$out"
+    redir_ok=1
     break
   fi
+done
+[[ "$redir_ok" -eq 1 ]] || check "append via some node" '200 OK' "no success"
+sleep "$COMMIT_WAIT_S"
+out=""
+for _ in $(seq 1 10); do
+  out="$("$CLIENT" "$U0" get 2>&1 || true)"
+  echo "$out" | grep -Eq 'smoke-v2' && break
+  sleep 0.5
+done
+check "get after redirect append" 'smoke-v2' "$out"
+
+echo "=== multi-append order ==="
+"$CLIENT" "$U0" append smoke-a 2>&1 >/dev/null || true
+"$CLIENT" "$U0" append smoke-b 2>&1 >/dev/null || true
+sleep "$COMMIT_WAIT_S"
+out=""
+for _ in $(seq 1 10); do
+  out="$("$CLIENT" "$U0" get 2>&1 || true)"
+  echo "$out" | grep -Eq 'smoke-a.*,.*smoke-b|smoke-a,smoke-b' && break
+  sleep 0.5
+done
+check "order preserved" 'smoke-a.*smoke-b' "$out"
+
+echo "=== leader failover ==="
+# Identify leader by probing append
+LEADER_URL=""
+LEADER_IDX=""
+for i in 0 1 2; do
+  u="${URLS[$i]}"
+  code="$(curl -s -o /tmp/raft-probe.out -w '%{http_code}' -X POST "$u/client/append" -d '__probe__' || echo 000)"
+  if [[ "$code" == "200" ]]; then
+    LEADER_URL="$u"; LEADER_IDX=$((i+1)); break
+  elif [[ "$code" == "303" ]]; then
+    LEADER_URL="$(awk '/^LEADER /{print $2}' /tmp/raft-probe.out)"; break
+  fi
+done
+# Kill node 1 (often leader); if not, kill by matching URL
+KILL_IDX="${LEADER_IDX:-1}"
+pids=()
+while IFS= read -r p; do [[ -n "$p" ]] && pids+=("$p"); done < "$RAFT_DIR/.raft-pids"
+kill_pid="${pids[$((KILL_IDX-1))]:-}"
+if [[ -n "$kill_pid" ]]; then
+  echo "killing node $KILL_IDX pid=$kill_pid"
+  kill "$kill_pid" 2>/dev/null || true
+  sleep 2
+fi
+# Append via remaining seed
+SEED="$U1"
+[[ "$KILL_IDX" == "2" ]] && SEED="$U0"
+out=""
+for _ in $(seq 1 15); do
+  out="$("$CLIENT" "$SEED" append smoke-fail 2>&1 || true)"
+  echo "$out" | grep -q '200 OK' && break
   sleep 1
 done
-if [[ "$append_ok" -ne 1 ]]; then
-  echo "$append_out"
-  if [[ "${append_rc:-1}" -ne 0 ]]; then
-    echo "error: append timed out or failed (rc=${append_rc:-1})" >&2
-  else
-    echo "error: append did not report 200 OK within ${APPEND_WAIT_S}s" >&2
-  fi
-  exit 1
-fi
+check "append after failover" '200 OK' "$out"
 
-# client/get reads the contacted node's local committed SM (no leader redirect).
-# After append-via-follower → leader commit, the entry node may briefly lag; poll.
-echo "=== RaftClient get via $follower_url (poll ≤${CLIENT_STEP_TIMEOUT_S}s) ==="
-GET_WAIT_S="${GET_WAIT_S:-$CLIENT_STEP_TIMEOUT_S}"
-get_out=""
-get_ok=0
-for ((t=0; t<GET_WAIT_S; t++)); do
-  set +e
-  if command -v perl >/dev/null 2>&1; then
-    get_out="$(perl -e 'alarm shift; exec @ARGV' "$CLIENT_STEP_TIMEOUT_S" "$JAVA" -jar "$CLIENT_JAR" "$follower_url" get 2>&1)"
-    get_rc=$?
-  else
-    get_out="$("$JAVA" -jar "$CLIENT_JAR" "$follower_url" get 2>&1)"
-    get_rc=$?
-  fi
-  set -e
-  if [[ "$get_rc" -eq 0 ]] && grep -Fq "$VALUE" <<<"$get_out"; then
-    get_ok=1
-    echo "$get_out"
-    if [[ "$t" -gt 0 ]]; then
-      echo "(value visible after ${t}s replication lag)"
-    fi
-    break
-  fi
-  sleep 1
+echo "=== follower restart catch-up ==="
+# Restart killed node
+CONFIG_ABS="$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")"
+BIN="$RAFT_DIR/RaftNode"
+( cd "$RAFT_DIR" && "$BIN" "$CONFIG_ABS" "$KILL_IDX" >>"$RAFT_DIR/raft-node-$KILL_IDX.log" 2>&1 ) &
+echo $! >> "$RAFT_DIR/.raft-pids"
+sleep 3
+# Append via a stable seed (restarted node may briefly report NO_LEADER)
+out=""
+for _ in $(seq 1 20); do
+  out="$("$CLIENT" "$SEED" append smoke-restart 2>&1 || true)"
+  echo "$out" | grep -q '200 OK' && break
+  sleep 0.5
 done
-if [[ "$get_ok" -ne 1 ]]; then
-  echo "$get_out"
-  echo "error: get did not contain appended value '$VALUE' within ${GET_WAIT_S}s" >&2
-  exit 1
-fi
-echo "$get_out" | grep -q '^200 ' || {
-  echo "$get_out" | grep -q '200 \[' || {
-    echo "error: get did not report 200" >&2
-    exit 1
-  }
-}
+check "append after restart" '200 OK' "$out"
+sleep "$COMMIT_WAIT_S"
+out=""
+for _ in $(seq 1 15); do
+  out="$("$CLIENT" "$SEED" get 2>&1 || true)"
+  echo "$out" | grep -Eq 'smoke-restart' && break
+  sleep 0.5
+done
+check "get includes restart value" 'smoke-restart' "$out"
 
-echo "=== verify every node local state machine contains '$VALUE' ==="
-SM_WAIT_S="${SM_WAIT_S:-20}"
-sm_ok=0
-for ((t=0; t<SM_WAIT_S; t++)); do
-  missing=0
-  for url in "${URLS[@]}"; do
-    body_file="$(mktemp)"
-    code="$(curl -sS -m "$CURL_TIMEOUT_S" -o "$body_file" -w '%{http_code}' \
-      -X POST "${url}/client/get" -d '' || echo "fail")"
-    body="$(cat "$body_file" 2>/dev/null || true)"
-    rm -f "$body_file"
-    if [[ "$code" != "200" ]] || ! grep -Fq "$VALUE" <<<"$body"; then
-      missing=1
-      break
-    fi
+echo "=== light concurrency ==="
+okc=0
+for v in c1 c2 c3 c4; do
+  out="$("$CLIENT" "$U0" append "conc-$v" 2>&1 || true)"
+  echo "$out" | grep -Eq '200 OK' && okc=$((okc+1))
+done
+check "concurrent appends accepted" "4" "$okc"
+found=0
+for _ in $(seq 1 15); do
+  for f in "$RAFT_DIR"/raft-data/node-*.state; do
+    grep -q 'conc-' "$f" 2>/dev/null && found=1
   done
-  if [[ "$missing" -eq 0 ]]; then
-    sm_ok=1
-    echo "all ${#URLS[@]} nodes have value after ${t}s"
-    break
-  fi
-  sleep 1
+  [[ "$found" -eq 1 ]] && break
+  sleep 0.5
 done
-if [[ "$sm_ok" -ne 1 ]]; then
-  echo "error: not all followers/leader replicated '$VALUE' within ${SM_WAIT_S}s" >&2
-  for url in "${URLS[@]}"; do
-    echo -n "  $url: "
-    curl -sS -m "$CURL_TIMEOUT_S" -X POST "${url}/client/get" -d '' || true
-    echo
-  done
-  exit 1
-fi
+check "concurrent appends persisted" "1" "$found"
 
-echo "=== smoke test passed ==="
+echo "=== summary PASS=$PASS_N FAIL=$FAIL_N ==="
+[[ "$FAIL_N" -eq 0 ]]

@@ -1,0 +1,43 @@
+import julay.funlib.writeFile
+import julay.funlib.readFile
+import julay.funlib.trim
+import julay.funlib.println
+import julay.funlib.exitProgram
+
+static proc WriteFileDemo {
+    var phase : Int
+    var path : String
+    var got : String
+
+    constructor initially(args : List<String>) {
+        transit:
+            phase := 0
+            path := args[1]
+            got := ""
+    }
+
+    internal transition doWrite() {
+        guard: phase = 0
+        transit: phase := 1
+        after:
+            writeFile(path, "raft-persist-ok\n")
+    }
+
+    internal transition doRead() {
+        guard: phase = 1
+        transit:
+            got := trim(readFile(path))
+            phase := 2
+    }
+
+    internal transition done() {
+        guard: phase = 2 & got = "raft-persist-ok"
+        after:
+            println(got)
+            exitProgram(0)
+    }
+}
+
+proc WriteFileTest := WriteFileDemo
+
+compile WriteFileTest

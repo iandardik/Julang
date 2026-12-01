@@ -1,0 +1,51 @@
+/* Regression: helpers must emit when used under transit if / action lets. */
+import julay.funlib.max
+import julay.funlib.length
+import julay.funlib.listOf
+import julay.funlib.mapOf
+
+type Ids
+type Peer {
+    id : Int
+}
+
+static proc Box {
+    var cluster : List<Peer>
+    var me : Peer
+    var nextIndex : Map<Int, Int>
+    var n : Int
+
+    constructor start() {
+        transit:
+            cluster := listOf(Peer { id := 1 }, Peer { id := 2 })
+            me := Peer { id := 1 }
+            nextIndex := mapOf<Int, Int>()
+            n := 0
+    }
+
+    /* toSet inside transit if → must emit Range helper */
+    service transition promote() {
+        guard: true
+        transit:
+            if (length(cluster) > 1) {
+                let peerIds : Set<Int> := cluster.filter(p -> p.id ~= me.id).map(p -> p.id).toSet()
+                nextIndex := peerIds.associateWith(pid -> 1)
+                n := 1
+            }
+    }
+
+    /* max inside action-level let → must emit max funlib op */
+    service transition bump(matchIdx : Int, curNext : Int) {
+        let newNext : Int := max(matchIdx + 1, curNext)
+        guard: true
+        transit:
+            n := newNext
+    }
+}
+
+spec IfToSetMax := Box[i : Ids] {
+    Ids := { "a" }
+    unsynced promote, bump, start
+}
+
+compile IfToSetMax

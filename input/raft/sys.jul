@@ -1,8 +1,5 @@
-import node.main.NodeLogic
-import client.logic.Client
-import specs.protocol.RaftNodeSpec
+import node.main.RaftNode
+import client.logic.RaftClient
+import specs.protocol.SysSpec
 
-proc RaftNode := NodeLogic
-proc RaftClient := Client
-
-compile RaftNode, RaftClient, RaftNodeSpec
+compile RaftNode, RaftClient, SysSpec

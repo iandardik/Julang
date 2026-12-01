@@ -85,6 +85,7 @@ Import as `julay.funlib.<name>`. Bare names are not available without an import.
 | `trim` | Trim whitespace | No | **No** |
 | `portFromUrl` | Parse port from URL string | No | **No** |
 | `readFile` | Read file contents → `String` | **Yes** (file I/O; TLA+ havocs) | **No** |
+| `writeFile` | Atomically write `String` contents to a path (void; creates parents) | **Yes** (file I/O) | **No** |
 | `println` | Print a line (void) | **Yes** (stdout) | **No** |
 | `readln` | Read a line → `String` | **Yes** (stdin; TLA+ havocs) | **No** |
 | `exitProgram` | Halt the program with an `Int` return code (void) | **Yes** | **No** |

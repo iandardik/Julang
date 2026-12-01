@@ -1,0 +1,257 @@
+import julay.funlib.setTimer
+import julay.funlib.cancelTimer
+import node.lib.Node
+import node.lib.emptyNode
+import node.lib.AppendEntriesData
+import node.lib.Entry
+import julay.funlib.listOf
+
+export proc Replication := HeartbeatDriver || CommitWatch || AeFanout
+
+/*
+ * Leader heartbeat / catch-up timer. Drives one AeFanout round while Leader.
+ */
+static proc HeartbeatDriver {
+    var step : String
+
+    constructor initially(args : List<String>) {
+        transit:
+            step := "wait"
+        after:
+            setTimer("heartbeatTick", 50)
+    }
+
+    timer transition heartbeatTick() {
+        guard: step = "wait"
+        transit:
+            step := "check"
+    }
+
+    client transition isLeader(leader : Boolean) {
+        guard: step = "check"
+        transit:
+            step := if (leader) { "spawn" } else { "arm" }
+    }
+
+    internal transition armFollower() {
+        guard: step = "arm"
+        transit:
+            step := "wait"
+        after:
+            setTimer("heartbeatTick", 50)
+    }
+
+    transition replicateRound() {
+        guard: step = "spawn"
+        transit:
+            step := "waitRound"
+    }
+
+    client transition aeRoundDone() {
+        guard: step = "waitRound"
+        transit:
+            step := "wait"
+        after:
+            setTimer("heartbeatTick", 50)
+    }
+
+    /* Append path: wake idle heartbeat so the new entry is pushed promptly. */
+    service transition nudgeHeartbeat() {
+        guard: true
+        transit:
+            if (step = "wait") {
+                step := "check"
+            }
+        after:
+            cancelTimer("heartbeatTick")
+    }
+
+}
+
+static proc CommitWatch {
+    var step : String
+
+    constructor initially(args : List<String>) {
+        transit:
+            step := "wait"
+        after:
+            setTimer("commitTick", 25)
+    }
+
+    timer transition commitTick() {
+        guard: step = "wait"
+        transit:
+            step := "check"
+    }
+
+    client transition isLeader(leader : Boolean) {
+        guard: step = "check"
+        transit:
+            step := if (leader) { "try" } else { "arm" }
+    }
+
+    client transition advanceCommitIndex() {
+        guard: step = "try"
+        transit:
+            step := "wait"
+        after:
+            setTimer("commitTick", 25)
+    }
+
+    internal transition armFollower() {
+        guard: step = "arm"
+        transit:
+            step := "wait"
+        after:
+            setTimer("commitTick", 25)
+    }
+}
+
+/*
+ * Static fanout: one AppendEntries round to every peer (heartbeat or catch-up).
+ */
+static proc AeFanout {
+    var step : String
+    var me : Node
+    var clusterSize : Int
+    var peerIdx : Int
+    var peer : Node
+    var aeData : AppendEntriesData
+    var replyTerm : Int
+    var replySuccess : Boolean
+    var replyMatch : Int
+    var replyConflict : Int
+
+    constructor initially(args : List<String>) {
+        transit:
+            step := "idle"
+            me := emptyNode()
+            clusterSize := 0
+            peerIdx := 1
+            peer := emptyNode()
+            aeData := AppendEntriesData {
+                term := 0,
+                leaderId := 0,
+                prevLogIndex := 0,
+                prevLogTerm := 0,
+                entries := listOf<Entry>(),
+                entriesLen := 0,
+                leaderCommit := 0
+            }
+            replyTerm := 0
+            replySuccess := false
+            replyMatch := 0
+            replyConflict := 0
+    }
+
+    transition replicateRound() {
+        guard: step = "idle"
+        transit:
+            step := "me"
+            peerIdx := 1
+            replyTerm := 0
+            replySuccess := false
+            replyMatch := 0
+            replyConflict := 0
+    }
+
+    client transition getMyInfo(myInfo : Node) {
+        guard: step = "me"
+        transit:
+            me := myInfo
+            step := "size"
+    }
+
+    client transition getClusterSize(size : Int) {
+        guard: step = "size"
+        transit:
+            clusterSize := size
+            peerIdx := 1
+            step := "peer"
+    }
+
+    client transition peerAt(idx : Int, peer : Node) {
+        guard:
+            & step = "peer"
+            & idx = peerIdx
+            & peerIdx <= clusterSize
+        transit:
+            this.peer := peer
+            step := if (peer.id = me.id) { "skip" } else { "ae" }
+    }
+
+    internal transition skipSelf() {
+        guard: step = "skip"
+        transit:
+            /* RHS sees pre-transit peerIdx (simultaneous assigns). */
+            step := if (peerIdx + 1 > clusterSize) { "done" } else { "peer" }
+            peerIdx := peerIdx + 1
+    }
+
+    transition appendEntries(target : Node, aeData : AppendEntriesData) {
+        guard:
+            & step = "ae"
+            & target = peer
+        transit:
+            this.aeData := aeData
+            step := "send"
+    }
+
+    transition sendAppendEntries(target : Node, aeData : AppendEntriesData) {
+        guard:
+            & step = "send"
+            & target = peer
+            & aeData = this.aeData
+        transit:
+            step := "await"
+    }
+
+    transition aeReply(
+        peer : Node,
+        inTerm : Int,
+        success : Boolean,
+        matchIdx : Int,
+        conflictTerm : Int
+    ) {
+        guard:
+            & step = "await"
+            & peer = this.peer
+        transit:
+            replyTerm := inTerm
+            replySuccess := success
+            replyMatch := matchIdx
+            replyConflict := conflictTerm
+            step := "apply"
+    }
+
+    client transition handleAppendEntriesResponse(
+        peer : Node,
+        inTerm : Int,
+        success : Boolean,
+        matchIdx : Int,
+        conflictTerm : Int
+    ) {
+        guard:
+            & step = "apply"
+            & peer = this.peer
+            & inTerm = replyTerm
+            & success = replySuccess
+            & matchIdx = replyMatch
+            & conflictTerm = replyConflict
+        transit:
+            step := if (peerIdx + 1 > clusterSize) { "done" } else { "peer" }
+            peerIdx := peerIdx + 1
+    }
+
+    internal transition markRoundDone() {
+        guard: step = "done"
+        transit:
+            step := "notify"
+    }
+
+    service transition aeRoundDone() {
+        guard: step = "notify"
+        transit:
+            step := "idle"
+    }
+}

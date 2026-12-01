@@ -16,4 +16,4 @@ Each page points at the real `.jul` sources. Build `julayc` first ([Getting star
 
 ## Larger system
 
-[`input/raft/`](../../input/raft/) is a larger multi-module example (Raft). It is **not yet ported** to the Go / `static proc` / `serveHttp` model; see [`input/raft/README_GO_PORT.md`](../../input/raft/README_GO_PORT.md). Use `julayc analyze` ([Tooling](../tooling.md)) on the smaller servers to explore composition.
+[`input/raft/`](../../input/raft/) — multi-node Raft (election, replication, durable log) on the Go / `static proc` / `serveHttp` model. See [`input/raft/README.md`](../../input/raft/README.md). Use `julayc analyze` ([Tooling](../tooling.md)) on the smaller servers to explore composition.
