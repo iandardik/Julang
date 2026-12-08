@@ -2310,7 +2310,7 @@ class SpecTlaTlcSmokeTest {
     }
 
     @Test
-    fun bareMapIndexDeterminedRequiresMembershipInGuard() {
+    fun bareMapIndexDeterminedTotalizesMissingKeyInBinding() {
         assumeTlcPresent()
         val work = Files.createTempDirectory("julay-bare-map-index").toFile()
         try {
@@ -2323,18 +2323,11 @@ class SpecTlaTlcSmokeTest {
                 setOf(RegexOption.MULTILINE),
             ).find(tlaText)?.groupValues?.get(1)
                 ?: error("missing getValue action;\n$tlaText")
+            // Forward-arg residual `getKey in store` is illegal; total IF in the reply binding is OK.
             assertTrue(
-                Regex("""getKey_? \\in DOMAIN store""").containsMatchIn(getValue) ||
-                    Regex("""getKey \\in DOMAIN store""").containsMatchIn(getValue),
-                "explicit getKey in store must appear in the action;\n$getValue",
-            )
-            assertTrue(
-                getValue.contains("store[getKey]") || getValue.contains("store[getKey_"),
-                "map apply should be bare (no soft-default IF);\n$getValue",
-            )
-            assertFalse(
-                Regex("""IF getKey_? \\in DOMAIN store THEN store\[getKey""").containsMatchIn(getValue),
-                "must not soft-default map reads;\n$getValue",
+                getValue.contains("IF") &&
+                    (getValue.contains("DOMAIN store") || getValue.contains("\\in DOMAIN")),
+                "expected totalized map read in getValue binding;\n$getValue",
             )
             File(work, "BareMapIndex.tla").writeText(tlaText)
             File(work, "BareMapIndex.cfg").writeText(emit.cfgText)

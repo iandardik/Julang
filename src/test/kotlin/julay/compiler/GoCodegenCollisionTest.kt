@@ -180,11 +180,11 @@ class GoCodegenCollisionTest {
     }
 
     @Test
-    fun replyCommitFilterGoBuild() {
-        val dir = Files.createTempDirectory("go-reply-commit")
-        val buildDir = File("ReplyCommitGo-jul-build")
+    fun replyDataOnlyGoBuildAlwaysCommits() {
+        val dir = Files.createTempDirectory("go-reply-data")
+        val buildDir = File("ReplyDataGo-jul-build")
         try {
-            val src = dir.resolve("reply_commit.jul")
+            val src = dir.resolve("reply_data.jul")
             src.writeText(
                 """
                 import julay.funlib.mapOf
@@ -202,40 +202,45 @@ class GoCodegenCollisionTest {
                 static proc Client {
                     var step : String := "lookup"
                     var putKey : String := "k1"
+                    var known : String := ""
                     constructor initially(args : List<String>) {}
                     client transition ownerOf(key : String, owner : String) {
                         guard:
                             & step = "lookup"
                             & key = putKey
-                            & owner ~in setOf("")
                         transit:
-                            step := "done"
+                            if (owner ~in setOf("")) {
+                                known := owner
+                                step := "done"
+                            }
                     }
                     internal transition exitSystem() {
                         guard: step = "done"
                         after: exitProgram(0)
                     }
                 }
-                proc ReplyCommitGo := Store || Client
-                compile ReplyCommitGo
+                proc ReplyDataGo := Store || Client
+                compile ReplyDataGo
                 """.trimIndent(),
             )
             compileJulFile(src, keepBuild = true)
-            assertTrue(File("ReplyCommitGo").exists(), "expected ReplyCommitGo binary")
+            assertTrue(File("ReplyDataGo").exists(), "expected ReplyDataGo binary")
             val goText = readGo(buildDir)
             assertTrue(
                 goText.contains("replyMsg_"),
                 "expected reply channel receive for ownerOf;\n$goText",
             )
-            assertTrue(
-                goText.contains("replyMsg_") && goText.contains("if ("),
-                "expected reply-commit filter after <-reply;\n$goText",
+            // Post-reply abort wrapped fire in `if (residual)`; data-only always fires after reply.
+            assertFalse(
+                Regex("""replyMsg_\w+\s*:=.*\n\s*if\s*\(""", RegexOption.MULTILINE)
+                    .containsMatchIn(goText),
+                "must not wrap sender fire in a post-reply residual if;\n$goText",
             )
         } finally {
             dir.toFile().deleteRecursively()
             buildDir.deleteRecursively()
-            File("ReplyCommitGo").delete()
-            File("ReplyCommitGo.jar").delete()
+            File("ReplyDataGo").delete()
+            File("ReplyDataGo.jar").delete()
         }
     }
 

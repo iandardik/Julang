@@ -496,30 +496,14 @@ private fun emitRunLoop(
                         sb.appendLine("\t\t\t$local := replyMsg_$safe.${arg.toGoExportedIdent()}")
                         argBindings[arg] = local
                     }
-                    // Reply commit filters: residual guard mentioning reply args (skipped at
-                    // enablement). Pure-query receivers have no effects; failing the filter
-                    // skips sender fire so the rendezvous does not commit on this side.
-                    val bound = computeBoundArgs(decl)
-                    val fireCtx = GoEmitCtx(stateVars = stateVars, argBindings = argBindings)
-                    val replyCommit = residualGuardGo(decl, bound, fireCtx)
-                    sb.appendLine("\t\t\tif ($replyCommit) {")
-                    val fire = emitFireBody(
+                }
+                // Always commit after rendezvous (no post-reply abort / commit filters).
+                sb.append(
+                    emitFireBody(
                         pc, decl, dir, CaseRole.Sender, stateVars, argBindings,
                         dynamicCtorNames, procClassByName, linkage,
-                    )
-                    fire.lineSequence().forEach { line ->
-                        if (line.isEmpty()) sb.appendLine()
-                        else sb.appendLine("\t$line")
-                    }
-                    sb.appendLine("\t\t\t}")
-                } else {
-                    sb.append(
-                        emitFireBody(
-                            pc, decl, dir, CaseRole.Sender, stateVars, argBindings,
-                            dynamicCtorNames, procClassByName, linkage,
-                        ),
-                    )
-                }
+                    ),
+                )
             }
             CaseRole.Receiver -> {
                 val dir = c.dir!!
@@ -811,7 +795,7 @@ private fun emitSenderEnablement(
         sb.appendLine("\t\t_ = $local")
         bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
     }
-    // Reply-arg residual conjuncts are checked after <-reply (reply commit filters).
+    // Reply args must not appear in residual guards (direction analysis rejects that).
     val guard = residualGuardGo(decl, bound, bindCtx, skipArgs = dir.replyArgs.toSet())
     val memOk = dir.senderBoundArgs.filter { it in bound.membershipBound }
         .joinToString(" && ") { "ok_${safe}_$it" }

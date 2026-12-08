@@ -18,8 +18,11 @@ static proc Store {
 
     service transition getValue(getKey : Key, getVal : Value) {
         guard:
-            & getKey in store
-            & getVal = store[getKey]
+            getVal = if (getKey in store) {
+                store[getKey]
+            } else {
+                ""
+            }
     }
 }
 

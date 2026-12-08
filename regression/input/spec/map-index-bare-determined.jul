@@ -1,5 +1,6 @@
 /*
- * Determined `v = store[k]` must include explicit `k in store` membership.
+ * Determined map reply: totalize missing keys in the binding RHS (no residual
+ * `getKey in store` on a forward arg — that is a receiver filter).
  */
 import julay.funlib.mapOf
 
@@ -13,8 +14,11 @@ static proc Store {
 
     service transition getValue(getKey : Key, getVal : Value) {
         guard:
-            & getKey in store
-            & getVal = store[getKey]
+            getVal = if (getKey in store) {
+                store[getKey]
+            } else {
+                ""
+            }
     }
 }
 

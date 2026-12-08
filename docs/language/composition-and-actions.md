@@ -127,13 +127,11 @@ At compile time the compiler analyzes guards and bodies to deduce **channel dire
 
 1. **Bindings.** `=` / `<=>` and membership `in` decide which peer owns which args. Equality wins over membership when both are present. A binder’s RHS may use already-bound args or args received from the other side.
 2. **Direction.** Pairwise syncs try both orientations; hubs must be uniformly sender or receiver for every peer. Ties break toward **dynamic sends, hub receives**.
-3. **Forward vs reply.** Sender-owned args travel on the forward message. Receiver-only args that the sender’s **body or residual guard** reads travel on a **reply** channel.
-4. **No receiver filters on forward args.** The receiver must not residual-filter on sender-owned args. That shape would always-offer receives and nack/retry (message storms). Prefer a client-side check, **query then unconditional write**, or an explicit `ok <=> predicate` reply with a client branch on `ok` (see below).
-5. **Reply commit filters.** The sender **may** residual-filter on reply args **only when the receiver is a pure query** (no `transit:`, `before:`, or `after:`). Example: Client sends `key`, Store replies `owner = if (key in owners) …`, Client guards `owner ~in setOf(me, emptyNode())` and only then takes transit. Go checks that residual **after** `<-reply`; if it fails, the sender skips fire (receiver had no effects). Fixture: [`regression/input/spec/reply-commit-filter.jul`](../../regression/input/spec/reply-commit-filter.jul).
-6. **Go vs TLA.** Enablement may offer the send before reply filters are known; a failing filter skips sender effects (extra failed attempts vs TLC, where the joint guard never enables). Same fairness class as [sync starvation](#fairness) below.
+3. **Forward vs reply.** Sender-owned args travel on the forward message. Receiver-only args that the sender’s **body** (transit / before / after) reads travel on a **reply** channel (data delivery). Pure query + reply remains first-class.
+4. **No receiver filters on forward args.** The receiver must not residual-filter on sender-owned args (including `k in store` when `k` comes from the peer). That would always-offer receives and nack/retry, and would diverge from TLA enablement. Prefer a totalized reply binding (`v = if (k in store) store[k] else …`), a client-side check, or **query then unconditional write** with branching in `transit`.
+5. **No post-reply commit filters.** The sender must not residual-filter on reply args in the **guard** (including `ok` when the receiver binds `ok <=> …`). After rendezvous + reply, the sender **always** commits; branch on reply values inside `transit` / `if` instead. Fixture: [`regression/input/spec/reply-commit-filter.jul`](../../regression/input/spec/reply-commit-filter.jul).
+6. **Go vs TLA.** Sync is offered only from pre-reply guards on both sides; there is no post-reply abort. Same fairness class as [sync starvation](#fairness) below still applies to whether a sync is scheduled.
 7. **Unbound / relational-only.** Guards that never bind args fail compilation (they cannot lower to directed Go sends/receives).
-
-Sender reply-filters when the receiver has effects remain illegal (would need two-phase commit before receiver transit).
 
 ### Conditional writes (not forward commit filters)
 
@@ -161,7 +159,7 @@ service transition putKVIfOwner(key : Key, val : Value, myInfo : Node, owner : N
 }
 ```
 
-Or reply an `ok` flag and branch the client with expression-`if` on the step only:
+Or reply an `ok` flag and branch the client in **`transit` only** (do **not** put `ok` in the client guard — that would be a post-reply commit filter):
 
 ```jul
 service transition putKVIfOwner(key : Key, val : Value, owner : Node, ok : Boolean) {

@@ -1,6 +1,6 @@
 /*
- * Client residual-filters on a pure-query reply arg (reply commit filter).
- * Store binds owner from key; Client only commits when owner ~in {""}.
+ * Pure-query reply for data only: Client always commits after ownerOf.
+ * Branch on the reply value in transit (no post-reply guard / commit filter).
  */
 import julay.funlib.mapOf
 import julay.funlib.setOf
@@ -38,10 +38,11 @@ proc Client {
         guard:
             & step = "lookup"
             & key = putKey
-            & owner ~in setOf("")
         transit:
-            known := owner
-            step := "done"
+            if (owner ~in setOf("")) {
+                known := owner
+                step := "done"
+            }
     }
 
     internal return finish() {

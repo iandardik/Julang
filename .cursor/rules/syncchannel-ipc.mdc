@@ -20,7 +20,8 @@ Inter-process communication uses Go channels. Do not add shared caches, mutable 
 
 - Deduce direction at **compile time** from guard bindings (`=` / `<=>` / `in`) and body reads (`ChannelDirectionPass`).
 - Hub / service direction must be uniform; tie → dynamic sends, hub receives.
-- **Reply args:** receiver-only bindings that the sender body reads → reply channel.
+- **Reply args:** receiver-only bindings that the sender **body** reads → reply channel (data only; no post-reply guard / commit abort).
+- Receiver must not residual-filter on forward args (e.g. peer-owned `k in store`).
 - Do not reintroduce runtime solver-based rendezvous or SyncChannel session affinity.
 
 ## Composition

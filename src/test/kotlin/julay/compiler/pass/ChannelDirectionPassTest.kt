@@ -138,7 +138,7 @@ class ChannelDirectionPassTest {
     }
 
     @Test
-    fun replyCommitFilterOnPureQueryAllowed() {
+    fun replyCommitFilterOnPureQueryRejected() {
         // Client: key = 1 & owner > 0 (residual on reply); body reads owner
         val client = ActionDecl(
             action = SymbolicAction(
@@ -152,7 +152,32 @@ class ChannelDirectionPassTest {
             modifier = TSAction.SyncRole.Default,
             loc = loc,
         )
-        // Store: owner = table + key (pure query)
+        val store = action(
+            "lookup",
+            listOf("key", "owner"),
+            eq(sym("owner"), BinaryOpExprNode("+", sym("table"), sym("key"), loc)),
+        )
+        val fail = tryDirection("lookup", view("Client", client), view("Store", store, static = true))
+        assertIs<DirectionFail>(fail)
+        assertTrue(
+            fail.error.toString().contains("post-reply commit filters"),
+            "expected post-reply commit filter rejection; got ${fail.error}",
+        )
+    }
+
+    @Test
+    fun replyDataOnlyWithoutGuardResidualAllowed() {
+        // Client binds key; reads owner only in transit (no residual on reply)
+        val client = ActionDecl(
+            action = SymbolicAction(
+                "lookup",
+                listOf(Variable("key", intType), Variable("owner", intType)),
+            ),
+            guards = listOf(eq(sym("key"), litInt(1))),
+            transits = listOf(TransitUpdate.Assign("sink", sym("owner"))),
+            modifier = TSAction.SyncRole.Default,
+            loc = loc,
+        )
         val store = action(
             "lookup",
             listOf("key", "owner"),
@@ -167,28 +192,47 @@ class ChannelDirectionPassTest {
     }
 
     @Test
-    fun replyCommitFilterGuardOnlyStillReplyArg() {
-        // Client residual-filters on owner but does not read it in the body
+    fun clientResidualOnOkReplyRejected() {
+        // Bare `ok` in the guard is a residual (not an equality bind) on the reply arg.
         val client = ActionDecl(
             action = SymbolicAction(
-                "lookup",
-                listOf(Variable("key", intType), Variable("owner", intType)),
+                "put",
+                listOf(Variable("key", intType), Variable("ok", boolType)),
             ),
-            guards = listOf(
-                and(eq(sym("key"), litInt(1)), BinaryOpExprNode(">", sym("owner"), litInt(0), loc)),
-            ),
+            guards = listOf(and(eq(sym("key"), litInt(1)), sym("ok"))),
             transits = listOf(TransitUpdate.Assign("step", litInt(2))),
             modifier = TSAction.SyncRole.Default,
             loc = loc,
         )
         val store = action(
-            "lookup",
-            listOf("key", "owner"),
-            eq(sym("owner"), BinaryOpExprNode("+", sym("table"), sym("key"), loc)),
+            "put",
+            listOf("key", "ok"),
+            iff(sym("ok"), BinaryOpExprNode(">", sym("key"), litInt(0), loc)),
         )
-        val ok = tryDirection("lookup", view("Client", client), view("Store", store, static = true))
-        assertIs<DirectionOk>(ok)
-        assertEquals(listOf("owner"), ok.direction.replyArgs)
+        val fail = tryDirection("put", view("Client", client), view("Store", store, static = true))
+        assertIs<DirectionFail>(fail)
+        assertTrue(
+            fail.error.toString().contains("post-reply commit filters") ||
+                fail.error.toString().contains("reply argument"),
+            "expected reply residual rejection; got ${fail.error}",
+        )
+    }
+
+    @Test
+    fun receiverMembershipOnForwardArgRejected() {
+        val sender = action("get", listOf("k", "v"), eq(sym("k"), litInt(1)), bodyRefs = listOf("v"))
+        // Residual `k in store` (k already from sender) + equality bind for reply v
+        val recv = action(
+            "get",
+            listOf("k", "v"),
+            and(`in`(sym("k"), sym("store")), eq(sym("v"), litInt(0))),
+        )
+        val fail = tryDirection("get", view("Client", sender), view("Store", recv, static = true))
+        assertIs<DirectionFail>(fail)
+        assertTrue(
+            fail.error.toString().contains("filters on argument"),
+            "expected forward membership residual rejection; got ${fail.error}",
+        )
     }
 
     @Test
@@ -218,8 +262,9 @@ class ChannelDirectionPassTest {
         val fail = tryDirection("lookup", view("Client", client), view("Store", store, static = true))
         assertIs<DirectionFail>(fail)
         assertTrue(
-            fail.error.toString().contains("pure query"),
-            "expected pure-query message; got ${fail.error}",
+            fail.error.toString().contains("post-reply commit filters") ||
+                fail.error.toString().contains("reply argument"),
+            "expected reply residual rejection; got ${fail.error}",
         )
     }
 }

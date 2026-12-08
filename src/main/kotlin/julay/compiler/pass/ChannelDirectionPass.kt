@@ -22,8 +22,9 @@ import java.util.IdentityHashMap
  * Deduced Go channel direction for one action offer pair (or a local single-side action).
  *
  * [senderBoundArgs] are arguments the sender computes and places in the message.
- * [replyArgs] are arguments the receiver computes that the sender's body or residual
- * guard reads (reply channel; residual uses are reply commit filters on pure queries).
+ * [replyArgs] are arguments the receiver computes that the sender's body (transit /
+ * before / after) reads — delivered on a reply channel. Sender guards must not
+ * residual-filter on reply args (no post-reply abort).
  */
 data class ActionChannelDirection(
     val actionName: String,
@@ -376,22 +377,20 @@ fun tryDirection(
         skip = sBound.bindingConjuncts,
         args = receiverOnly,
     )
-    if (senderReplyFilter != null && !isPureQueryAction(receiver.decl)) {
+    if (senderReplyFilter != null) {
         return DirectionFail(
             OneLocCompileError(
                 sender.loc,
                 "Cannot determine channel direction for action \"$actionName\": " +
-                    "sender \"${sender.className}\" guard references reply argument \"$senderReplyFilter\", " +
-                    "but receiver \"${receiver.className}\" is not a pure query " +
-                    "(has transit, before, or after)",
+                    "sender \"${sender.className}\" guard references reply argument \"$senderReplyFilter\" " +
+                    "(post-reply commit filters are not allowed; branch in transit/if instead)",
             ),
         )
     }
 
-    // Reply channel carries receiver-only args the sender body or residual guard reads.
+    // Reply channel carries receiver-only args the sender body reads (data delivery).
     val replyArgs = receiverOnly.filter { arg ->
-        actionBodyReferencesArg(sender.decl, arg) ||
-            actionGuardReferencesArg(sender.decl, arg, skip = sBound.bindingConjuncts)
+        actionBodyReferencesArg(sender.decl, arg)
     }.sorted()
     return DirectionOk(
         ActionChannelDirection(
@@ -485,10 +484,11 @@ fun computeBoundArgs(
             }
             bindingConjuncts[c.expr] = true
         }
-        // Pass 2: membership for still-unbound args.
+        // Pass 2: membership for still-unbound args (not already known from the peer).
         for (c in conjuncts) {
             if (bindingConjuncts.containsKey(c.expr)) continue
-            val mem = matchMembershipBind(c.expr, argNames - equalityBound - membershipBound) ?: continue
+            val candidates = argNames - equalityBound - membershipBound - availableFromOther
+            val mem = matchMembershipBind(c.expr, candidates) ?: continue
             val (arg, rawSet) = mem
             val setExpr = substLetEnvLocal(rawSet, c.letEnv)
             if (isUnboundedTypeDomain(setExpr)) continue

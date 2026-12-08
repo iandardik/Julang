@@ -160,7 +160,7 @@ missing := "z" ~in mp
 
 ### Indexing
 
-`mp[k]` requires a key of type `K` and yields `V`. A missing key is a **runtime failure** on both backends: Go panics (`Key … is missing in the map`); TLA+/TLC reports a domain error on bare `mp[k]`. Use `k in mp`, `if (k in mp) { … }`, or similar when the key may be absent. Map writes `mp[k] := v` insert or overwrite and do not need prior membership.
+`mp[k]` requires a key of type `K` and yields `V`. A missing key is a **runtime failure** on both backends: Go panics (`Key … is missing in the map`); TLA+/TLC reports a domain error on bare `mp[k]`. Prefer `if (k in mp) { … }` (including totalizing a reply binding) when the key may be absent. A **residual** guard `k in mp` where `k` is a forward/sync argument from another proc is illegal (receiver filter); see [Composition and actions](composition-and-actions.md#sender--receiver-deduction). Map writes `mp[k] := v` insert or overwrite and do not need prior membership.
 
 ### Updates
 
