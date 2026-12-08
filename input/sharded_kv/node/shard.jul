@@ -74,18 +74,6 @@ proc Put {
             }
     }
 
-    // if at any point we realize that we're not the owner of the key
-    // then redirect the client to the owner
-    client transition ownerOf(key : Key, owner : Node) {
-        guard:
-            & key = putKey
-            & owner ~in setOf(me, emptyNode())
-            & step ~= "getMyInfo"
-        transit:
-            keyOwner := owner
-            step := "redirect"
-    }
-
     return putDone(result : PutResult) {
         guard:
             & (step = "done" | step = "redirect")
@@ -118,45 +106,23 @@ proc Get {
             step = "getMyInfo"
         transit:
             me := myInfo
-            step := "ownerOf"
+            step := "kvInfo"
     }
 
-    client transition ownerOf(key : Key, owner : Node) {
+    client transition kvInfo(key : Key, val : Value, hasKey : Boolean, owner : Node) {
         guard:
-            & step = "ownerOf"
-            & key = getKey
+            & step = "kvInfo"
+            & key = this.getKey
         transit:
+            value := val
             keyOwner := owner
-            step := if (owner = emptyNode()) {
+            step := if (hasKey) {
+                "ok"
+            } else if (owner in setOf(me,emptyNode())) {
                 "missing"
-            } else if (owner = me) {
-                "keyCommitted"
             } else {
                 "redirect"
             }
-    }
-
-    client transition keyCommitted(key : Key, isCommitted : Boolean) {
-        guard:
-            & step = "keyCommitted"
-            & key = getKey
-        transit:
-            step := if (isCommitted) {
-                "getValue"
-            } else {
-                // do not return an uncommitted value to the client
-                "missing"
-            }
-    }
-
-    // look up the value of the key if this node owns it.
-    client transition getValue(getKey : Key, getVal : Value) {
-        guard:
-            & step = "getValue"
-            & getKey = this.getKey
-        transit:
-            value := getVal
-            step := "ok"
     }
 
     return getDone(result : GetResult) {

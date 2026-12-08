@@ -23,10 +23,11 @@ export static proc Store {
 
     /* getters */
 
-    service transition getValue(getKey : Key, getVal : Value) {
+    service transition kvInfo(key : Key, val : Value, hasKey : Boolean, owner : Node) {
         guard:
-            & getKey in store
-            & getVal = store[getKey]
+            & val = (if (key in store) store[key] else "")
+            & hasKey = (key in store)
+            & owner = if (key in owners) owners[key] else emptyNode()
     }
 
     service transition ownerOf(key : Key, owner : Node) {
