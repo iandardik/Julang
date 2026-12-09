@@ -216,7 +216,7 @@ proc BroadcastOwnership {
             step := if (peer = me | peer = emptyNode()) {
                 "nextPeer"
             } else {
-                "keyInStore"
+                "keyInfo"
             }
     }
 
@@ -224,25 +224,17 @@ proc BroadcastOwnership {
     // still in the store (uncommitted); if it isn't, it means that another
     // node claimed ownership over the key. if we lose ownership, then we
     // redirect the client to the new owner.
-    client transition keyInStore(key : Key, present : Boolean) {
+    client transition keyInfo(key : Key, hasKey : Boolean, isCommitted : Boolean, owner : Node) {
         guard:
-            & step = "keyInStore"
+            & step = "keyInfo"
             & key = bcKey
         transit:
-            step := if (present) {
+            step := if (hasKey) {
                 "broadcast"
             } else {
-                "ownerOf"
+                "done"
             }
-    }
-
-    client transition ownerOf(key : Key, owner : Node) {
-        guard:
-            & step = "ownerOf"
-            & key = bcKey
-        transit:
             knownOwner := owner
-            step := "done"
     }
 
     transition broadcastOwnershipToPeer(peer : Node, key : Key, myInfo : Node) {
@@ -308,48 +300,31 @@ proc RecvBroadcastOwnership {
     const bcKey : Key
     const bcOwner : Node
     var state : String
-    var localOwner : Node
     var replyOwner : Node
 
     constructor recvBroadcastOwnership(key : Key, sender : Node) {
         transit:
             bcKey := key
             bcOwner := sender
-            localOwner := emptyNode()
             replyOwner := sender
-            state := "keyInStore"
+            state := "keyInfo"
     }
 
-    client transition keyInStore(key : Key, present : Boolean) {
+    client transition keyInfo(key : Key, hasKey : Boolean, isCommitted : Boolean, owner : Node) {
         guard:
-            & state = "keyInStore"
-            & key = bcKey
-        transit:
-            state := if (present) {
-                "ownerOf"
-            } else {
-                "addOwnedKey"
-            }
-    }
-
-    client transition ownerOf(key : Key, owner : Node) {
-        guard:
-            & state = "ownerOf"
-            & key = bcKey
-        transit:
-            localOwner := owner
-            state := "keyCommitted"
-    }
-
-    client transition keyCommitted(key : Key, isCommitted : Boolean) {
-        guard:
-            & state = "keyCommitted"
+            & state = "keyInfo"
             & key = bcKey
         transit:
             // committed keys always keep the local owner; else higher id wins
-            let localWins : Boolean := isCommitted | (localOwner.id >= bcOwner.id)
-            replyOwner := if (localWins) { localOwner } else { bcOwner }
-            state := if (localWins) { "done" } else { "dropKey" }
+            let localWins : Boolean := isCommitted | (owner.id >= bcOwner.id)
+            replyOwner := if (hasKey & localWins) owner else bcOwner
+            state := if (~hasKey) {
+                "addOwnedKey"
+            } else if (localWins) {
+                "done"
+            } else {
+                "dropKey"
+            }
     }
 
     client transition addOwnedKey(key : Key, owner : Node) {

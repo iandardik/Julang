@@ -30,23 +30,15 @@ export static proc Store {
             & owner = if (key in owners) owners[key] else emptyNode()
     }
 
-    service transition ownerOf(key : Key, owner : Node) {
+    service transition keyInfo(key : Key, hasKey : Boolean, isCommitted : Boolean, owner : Node) {
         guard:
-            owner = if (key in owners) {
+            & hasKey = key in store
+            & isCommitted = key in committed
+            & owner = if (key in owners) {
                 owners[key]
             } else {
                 emptyNode()
             }
-    }
-
-    service transition keyInStore(key : Key, present : Boolean) {
-        guard:
-            present = (key in store)
-    }
-
-    service transition keyCommitted(key : Key, isCommitted : Boolean) {
-        guard:
-            isCommitted = (key in committed)
     }
 
     service transition getAllOwners(allOwners : List<OwnerEntry>) {
