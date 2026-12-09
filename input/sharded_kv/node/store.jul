@@ -27,7 +27,7 @@ export static proc Store {
         guard:
             & val = (if (key in store) store[key] else "")
             & hasKey = (key in store)
-            & owner = if (key in owners) owners[key] else emptyNode()
+            & owner = (if (key in owners) owners[key] else emptyNode())
     }
 
     service transition keyInfo(key : Key, hasKey : Boolean, isCommitted : Boolean, owner : Node) {
