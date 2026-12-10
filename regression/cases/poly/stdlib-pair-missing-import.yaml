@@ -1,0 +1,5 @@
+source: regression/input/poly/stdlib-pair-missing-import.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - 'stdlib-pair-missing-import.jul:line 3: Type "Pair" requires import julay.typelib.pair.Pair'
+  - 'stdlib-pair-missing-import.jul:line 4: Type "Pair" requires import julay.typelib.pair.Pair'

@@ -1,0 +1,8 @@
+import julay.funlib.mapOf
+
+type Lookalike {
+    first : String
+    second : Int
+}
+
+fun invalid() : Map<String, Int> = mapOf(Lookalike { first := "key", second := 1 })

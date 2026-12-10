@@ -10,6 +10,8 @@ Stdlib Julay modules live under `src/main/resources/stdlib/` with a package path
 
 - Import: `julay.funlib.max` (from `math.jul`)
 - File: `stdlib/julay/funlib/math.jul`
+- Import: `julay.typelib.pair.Pair` / `julay.typelib.optional.Optional`
+- File: `stdlib/julay/typelib/pair.jul` / `stdlib/julay/typelib/optional.jul`
 
 Project-local libraries can sit on `JULAY_PATH` or `-L` the same way as any other module ([Modules](modules.md)).
 
@@ -23,9 +25,12 @@ Pure or effectful functions in `.jul` are declared with `export fun` under `stdl
 
 Builtins such as `serveHttp` and `delayMillis` are registered in the compiler (`FunBuiltinRegistry`) and imported as `julay.funlib.<name>` the same way; they are not ordinary `.jul` funs.
 
-### Optional
+### Typelib
 
-[`optional.jul`](../../src/main/resources/stdlib/julay/optional.jul) is a multi-export stdlib module: import `julay.optional.Optional`, `julay.optional.some`, and `julay.optional.none` (same name-per-import rule as funlib). See [Standard library — Optional](standard-library.md#optional).
+Shared stdlib types live under `stdlib/julay/typelib/` and are imported as `julay.typelib.<module>.<name>` (same name-per-import rule as funlib):
+
+- [`optional.jul`](../../src/main/resources/stdlib/julay/typelib/optional.jul) — `Optional` / `some` / `none` ([Standard library — Optional](standard-library.md#optional))
+- [`pair.jul`](../../src/main/resources/stdlib/julay/typelib/pair.jul) — `Pair` ([Types and expressions — Pairs](types-and-expressions.md#pairs))
 
 ## Go runtime helpers
 

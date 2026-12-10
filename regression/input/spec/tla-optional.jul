@@ -1,6 +1,6 @@
-import julay.optional.Optional
-import julay.optional.some
-import julay.optional.none
+import julay.typelib.optional.Optional
+import julay.typelib.optional.some
+import julay.typelib.optional.none
 
 static proc Box {
     var opt : Optional<Int>

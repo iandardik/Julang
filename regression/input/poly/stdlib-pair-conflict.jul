@@ -1,0 +1,6 @@
+import julay.funlib.mapOf
+
+type Pair<A, B> {
+    left : A
+    right : B
+}

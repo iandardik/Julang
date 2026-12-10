@@ -1,6 +1,5 @@
 source: regression/input/syntax-errors/oclass-parens-assign.jul
 expectCompileFailure: true
 expectCompileOutputContains:
-  - "Julay does not support Point(field := ...) with parentheses"
-  - "for object values write Point { field := ... }"
+  - "Object values use braces: Point { field := ... }, not Point(...)"
   - "Found compile errors, exiting."

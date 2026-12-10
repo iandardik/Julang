@@ -1,0 +1,7 @@
+source: regression/input/imports/collection-names-are-functions.jul
+programs:
+  - name: CollectionNames
+    run:
+      timeoutMs: 5000
+      expectStdoutContains:
+        - "ordinary collection names ok"

@@ -1,0 +1,7 @@
+source: regression/input/poly/stdlib-pair-explicit.jul
+programs:
+  - name: ExplicitPair
+    run:
+      timeoutMs: 5000
+      expectStdoutContains:
+        - "explicit pair ok"

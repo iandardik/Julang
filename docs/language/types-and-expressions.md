@@ -40,6 +40,12 @@ Field access uses `.` (e.g. `info.req`). Polymorphic records and functions are s
 
 Record fields may use uninterpreted types (and nest records/collections that mention them). Those records are fine in **specs / TLA+**, including leaf-spec state. They must **not** appear in any **JAR** compile target that reaches an uninterpreted type: `compile` of such a proc is an error (no `.jar`). Typedef fields are JAR-legal (they erase to the carrier).
 
+### Pairs
+
+The standard-library record `Pair<A, B>` has fields `.first` and `.second`. Write `a to b` to create a pair whose type arguments come from its operands. For example, `1 + 2 to false` creates a `Pair<Int, Boolean>` with fields `3` and `false`. `to` binds more loosely than other infix operators. Parenthesize nested pairs, as in `(1 to false) to "label"`.
+
+To name the standard-library type in an annotation or record literal, add `import julay.typelib.pair.Pair` in that module. Expressions such as `"key" to 1` and `mapOf("key" to 1)` can infer the pair type without that import. A program can use its own type named `Pair` when the standard-library type is absent.
+
 ### Typedefs and uninterpreted types
 
 ```jul

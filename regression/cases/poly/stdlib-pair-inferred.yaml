@@ -1,0 +1,7 @@
+source: regression/input/poly/stdlib-pair-inferred.jul
+programs:
+  - name: InferredPair
+    run:
+      timeoutMs: 5000
+      expectStdoutContains:
+        - "inferred pair ok"

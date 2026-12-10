@@ -1,0 +1,6 @@
+source: regression/input/imports/collection-imports-required.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - 'Unknown function "listOf"'
+  - 'Unknown function "setOf"'
+  - 'Unknown function "mapOf"'

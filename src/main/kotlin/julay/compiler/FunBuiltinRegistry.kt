@@ -15,6 +15,8 @@ import julay.program.type.stringType
 import julay.program.library.JULAY_FUNLIB
 import julay.program.library.JULAY_MODULE
 
+enum class CollectionConstructor { List, Set, Map }
+
 /**
  * Kotlin-backed function from julay.funlib.* (pure helpers and effectful builtins).
  * [returnType] is null for void effects usable only as bare `before`/`after` statements.
@@ -35,6 +37,7 @@ data class FunBuiltin(
     val namedFunArg: Boolean = false,
     /** Transit RHS involving this call is havoc'd in TLA+. */
     val ioHavoc: Boolean = false,
+    val collectionConstructor: CollectionConstructor? = null,
 )
 
 object FunBuiltinRegistry {
@@ -317,35 +320,20 @@ object FunBuiltinRegistry {
         namedFunArg = true,
     )
 
-    /** Import-only marker for grammar `listOf(...)` literals (not a callable FunCall). */
-    private val listOfBuiltin = FunBuiltin(
-        name = "listOf",
+    // Variadic call types are inferred by the corresponding collection expression.
+    private fun collectionBuiltin(name: String, kind: CollectionConstructor) = FunBuiltin(
+        name = name,
         arity = -1,
-        returnType = listType(stringType),
-        checkArgs = { _ -> "listOf is a collection literal, not a function call" },
-        kotlinCodegen = { _ -> throw RuntimeException("listOf is a collection literal, not a call") },
-        z3Codegen = { _ -> throw RuntimeException("listOf is a collection literal, not a call") },
+        returnType = null,
+        checkArgs = { error("Collection calls are typed as collection expressions") },
+        kotlinCodegen = { error("Collection calls are emitted as collection expressions") },
+        z3Codegen = { error("Collection calls are emitted as collection expressions") },
+        collectionConstructor = kind,
     )
 
-    /** Import-only marker for grammar `setOf(...)` literals (not a callable FunCall). */
-    private val setOfBuiltin = FunBuiltin(
-        name = "setOf",
-        arity = -1,
-        returnType = listType(stringType),
-        checkArgs = { _ -> "setOf is a collection literal, not a function call" },
-        kotlinCodegen = { _ -> throw RuntimeException("setOf is a collection literal, not a call") },
-        z3Codegen = { _ -> throw RuntimeException("setOf is a collection literal, not a call") },
-    )
-
-    /** Import-only marker for grammar `mapOf(...)` literals (not a callable FunCall). */
-    private val mapOfBuiltin = FunBuiltin(
-        name = "mapOf",
-        arity = -1,
-        returnType = listType(stringType),
-        checkArgs = { _ -> "mapOf is a collection literal, not a function call" },
-        kotlinCodegen = { _ -> throw RuntimeException("mapOf is a collection literal, not a call") },
-        z3Codegen = { _ -> throw RuntimeException("mapOf is a collection literal, not a call") },
-    )
+    private val listOfBuiltin = collectionBuiltin("listOf", CollectionConstructor.List)
+    private val setOfBuiltin = collectionBuiltin("setOf", CollectionConstructor.Set)
+    private val mapOfBuiltin = collectionBuiltin("mapOf", CollectionConstructor.Map)
 
     /**
      * List slice: `splice(xs, start, end)` — 1-based inclusive (TLA SubSeq-style) with clamp.

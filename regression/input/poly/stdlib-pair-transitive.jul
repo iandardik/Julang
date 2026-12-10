@@ -1,0 +1,3 @@
+import pair_import_dependency.makeEntry
+
+fun entry() : Pair<String, Int> = makeEntry()

@@ -1,0 +1,3 @@
+import julay.typelib.pair.Pair
+
+export fun makeEntry() : Pair<String, Int> = "key" to 1

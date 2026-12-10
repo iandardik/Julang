@@ -1,0 +1,4 @@
+source: regression/input/syntax-errors/pair-chain.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - "Parenthesize nested 'to' expressions"

@@ -1,0 +1,18 @@
+import julay.funlib.mapOf
+import julay.funlib.println
+import julay.funlib.exitProgram
+
+fun identity<Pair>(value : Pair) : Pair = value
+
+static proc InferredPair {
+    constructor initially(args : List<String>) {}
+
+    internal transition finish() {
+        guard: mapOf("key" to 1)["key"] = 1 & (identity(2 to false)).first = 2
+        after:
+            println("inferred pair ok")
+            exitProgram(0)
+    }
+}
+
+compile InferredPair

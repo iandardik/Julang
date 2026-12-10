@@ -1,0 +1,21 @@
+import julay.typelib.pair.Pair
+import julay.funlib.println
+import julay.funlib.exitProgram
+
+static proc ExplicitPair {
+    const entry : Pair<Int, String>
+
+    constructor initially(args : List<String>) {
+        transit:
+            entry := Pair<Int, String> { first := 4, second := "explicit pair ok" }
+    }
+
+    internal transition finish() {
+        guard: entry.first = 4
+        after:
+            println(entry.second)
+            exitProgram(0)
+    }
+}
+
+compile ExplicitPair

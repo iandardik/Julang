@@ -407,36 +407,6 @@ public interface JulayParserVisitor<T> extends ParseTreeVisitor<T> {
 	 */
 	T visitLiteral(JulayParser.LiteralContext ctx);
 	/**
-	 * Visit a parse tree produced by {@link JulayParser#collection_literal}.
-	 * @param ctx the parse tree
-	 * @return the visitor result
-	 */
-	T visitCollection_literal(JulayParser.Collection_literalContext ctx);
-	/**
-	 * Visit a parse tree produced by {@link JulayParser#list_literal}.
-	 * @param ctx the parse tree
-	 * @return the visitor result
-	 */
-	T visitList_literal(JulayParser.List_literalContext ctx);
-	/**
-	 * Visit a parse tree produced by {@link JulayParser#set_literal}.
-	 * @param ctx the parse tree
-	 * @return the visitor result
-	 */
-	T visitSet_literal(JulayParser.Set_literalContext ctx);
-	/**
-	 * Visit a parse tree produced by {@link JulayParser#map_literal}.
-	 * @param ctx the parse tree
-	 * @return the visitor result
-	 */
-	T visitMap_literal(JulayParser.Map_literalContext ctx);
-	/**
-	 * Visit a parse tree produced by {@link JulayParser#map_entry}.
-	 * @param ctx the parse tree
-	 * @return the visitor result
-	 */
-	T visitMap_entry(JulayParser.Map_entryContext ctx);
-	/**
 	 * Visit a parse tree produced by {@link JulayParser#index_expr}.
 	 * @param ctx the parse tree
 	 * @return the visitor result

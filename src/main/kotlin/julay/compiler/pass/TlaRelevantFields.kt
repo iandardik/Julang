@@ -259,6 +259,13 @@ private class RelevantFieldCollector(
                 }
                 expr.fieldEntries.forEach { (_, e) -> walkExpr(e, env, inComparison) }
             }
+            is MapLiteralExprNode -> {
+                expr.entries.forEach { entry ->
+                    // The generated map constructor reads both Pair fields.
+                    typeOf(entry)?.let(::keepPairFields)
+                    walkExpr(entry, env, inComparison)
+                }
+            }
             is LetExprNode -> {
                 walkExpr(expr.letInitExpr(), env, inComparison)
                 val letType = expr.resolvedLetTypeOrNull()
@@ -307,6 +314,10 @@ private class RelevantFieldCollector(
             is LambdaExprNode -> walkExpr(expr.body, env, inComparison)
             is FunCallExprNode -> {
                 expr.callArgs().forEach { walkExpr(it, env, inComparison) }
+                if (expr.callName() == PAIR_OPERATOR_CALLEE) {
+                    // The operator emits a complete record, even when only one field is read.
+                    typeOf(expr)?.let(::keepPairFields)
+                }
                 val n = expr.namedFunParamNameOrNull()
                 val body = expr.namedFunBodyOrNull()
                 val elem = expr.namedFunElemTypeOrNull()
@@ -331,6 +342,11 @@ private class RelevantFieldCollector(
                 walkExpr(it, env, inComparison)
             }
         }
+    }
+
+    private fun keepPairFields(type: Type) {
+        markPath(type, listOf("first"))
+        markPath(type, listOf("second"))
     }
 
     private fun markLiteralFields(expr: ObjClassLiteralExprNode) {

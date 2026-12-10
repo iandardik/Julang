@@ -1,0 +1,4 @@
+import julay.funlib.mapOf
+
+fun entry() : Pair<String, Int> = "key" to 1
+fun fromRecord() : Map<String, Int> = mapOf(Pair<String, Int> { first := "key", second := 1 })

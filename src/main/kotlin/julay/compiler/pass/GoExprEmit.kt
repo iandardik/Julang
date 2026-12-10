@@ -379,8 +379,16 @@ private fun MapLiteralExprNode.mapLiteralToGo(ctx: GoEmitCtx): String {
     if (entries.isEmpty()) {
         return "julay.EmptyMap[$kt, $vt]()"
     }
-    val entryStrs = entries.joinToString(", ") { (k, v) ->
-        "julay.MapEntry[$kt, $vt]{Key: ${k.toGoString(ctx)}, Value: ${v.toGoString(ctx)}}"
+    val entryType = "julay.MapEntry[$kt, $vt]"
+    val entryStrs = entries.joinToString(", ") { entry ->
+        val operands = entry.inlinePairOperands()
+        if (operands != null) {
+            val (key, value) = operands
+            "$entryType{Key: ${key.toGoString(ctx)}, Value: ${value.toGoString(ctx)}}"
+        } else {
+            val pairType = entry.getType().toGoTypeString()
+            "func(entry $pairType) $entryType { return $entryType{Key: entry.First, Value: entry.Second} }(${entry.toGoString(ctx)})"
+        }
     }
     return "julay.MapFromEntries($entryStrs)"
 }

@@ -1,0 +1,19 @@
+import julay.funlib.println
+import julay.funlib.exitProgram
+
+fun listOf(n : Int) : Int = n + 1
+fun setOf(n : Int) : Int = n + 2
+fun mapOf(n : Int) : Int = n + 3
+
+static proc CollectionNames {
+    constructor initially(args : List<String>) {}
+
+    internal transition finish() {
+        guard: listOf(1) + setOf(1) + mapOf(1) = 9
+        after:
+            println("ordinary collection names ok")
+            exitProgram(0)
+    }
+}
+
+compile CollectionNames

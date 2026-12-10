@@ -1,5 +1,8 @@
 package julay.compiler.ast
 
+import julay.compiler.CollectionConstructor
+import julay.compiler.CompileError
+import julay.compiler.OneLocCompileError
 import julay.compiler.SourceLoc
 import julay.compiler.TypeExpr
 import julay.parser.JulayParser
@@ -81,7 +84,15 @@ private fun parseTypeAtom(ctx: JulayParser.TypeAtomContext): TypeExpr {
 private fun parseTypeParams(ctx: JulayParser.TypeParamsContext?): List<String> =
     ctx?.ID()?.map { it.text } ?: emptyList()
 
-class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>() {
+internal const val PAIR_OPERATOR_CALLEE = "julay.typelib.pair.<to>"
+
+class ASTBuilder(
+    private val sourcePath: Path,
+    private val collectionImports: Map<String, CollectionConstructor> = emptyMap(),
+    private val pairConstructor: FunNode? = null,
+    private val errors: MutableList<CompileError>? = null,
+    private val stdlibPairModule: Boolean = false,
+) : JulayParserBaseVisitor<ASTNode>() {
 
     private fun sourceLocation(ctx: ParserRuleContext) =
         SourceLoc(Pair(ctx.getStart().line, ctx.getStop().line), sourcePath)
@@ -182,7 +193,8 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
     }
 
     override fun visitFun_decl(ctx: JulayParser.Fun_declContext?): ASTNode {
-        val name = ctx!!.ID().text
+        val spelling = ctx!!.ID().text
+        val name = if (stdlibPairModule && spelling == "makePair") PAIR_OPERATOR_CALLEE else spelling
         val typeParams = parseTypeParams(ctx.typeParams())
         val args = visit(ctx.args()).let { argsNode ->
             if (argsNode !is ArgsNode) {
@@ -202,7 +214,13 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
         val name = ctx!!.ID().text
         val typeArgs = ctx.typeArgs()?.typeExpr()?.map { parseTypeExpr(it) } ?: emptyList()
         val args = ctx.call_arg().map { visitCallArg(it) }
-        return FunCallExprNode(name, args, sourceLocation(ctx), typeArgs = typeArgs)
+        val loc = sourceLocation(ctx)
+        return when (collectionImports[name]) {
+            CollectionConstructor.List -> ListLiteralExprNode(args, loc, typeArgs = typeArgs)
+            CollectionConstructor.Set -> SetLiteralExprNode(args, loc, typeArgs = typeArgs)
+            CollectionConstructor.Map -> MapLiteralExprNode(args, loc, typeArgs = typeArgs)
+            null -> FunCallExprNode(name, args, loc, typeArgs = typeArgs)
+        }
     }
 
     override fun visitMethod_call(ctx: JulayParser.Method_callContext?): ASTNode {
@@ -1051,7 +1069,16 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
                 assert(valueNode is ExprNode, "Expected expr children to be ExprNodes")
                 valueNode
             }
-            ctx.collection_literal() != null -> visit(ctx.collection_literal())
+            ctx.TO() != null -> {
+                val loc = sourceLocation(ctx)
+                if (ctx.expr().any { it.TO() != null }) {
+                    errors?.add(OneLocCompileError(loc, "Parenthesize nested 'to' expressions"))
+                }
+                FunCallExprNode(
+                    PAIR_OPERATOR_CALLEE, ctx.expr().map { visit(it) as ExprNode }, loc,
+                    resolved = pairConstructor,
+                )
+            }
             ctx.method_prop_expr() != null -> visit(ctx.method_prop_expr())
             ctx.index_expr() != null -> visit(ctx.index_expr())
             ctx.field_access() != null -> visit(ctx.field_access())
@@ -1278,37 +1305,6 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
         }
     }
 
-    override fun visitCollection_literal(ctx: JulayParser.Collection_literalContext?): ASTNode {
-        return when {
-            ctx!!.list_literal() != null -> visit(ctx.list_literal())
-            ctx.set_literal() != null -> visit(ctx.set_literal())
-            ctx.map_literal() != null -> visit(ctx.map_literal())
-            else -> throw RuntimeException("Invalid collection_literal: ${ctx.text}")
-        }
-    }
-
-    override fun visitList_literal(ctx: JulayParser.List_literalContext?): ASTNode {
-        val elements = ctx!!.expr().map { visit(it) as ExprNode }
-        val typeArgs = ctx.typeArgs()?.typeExpr()?.map { parseTypeExpr(it) } ?: emptyList()
-        return ListLiteralExprNode(elements, sourceLocation(ctx), typeArgs = typeArgs)
-    }
-
-    override fun visitSet_literal(ctx: JulayParser.Set_literalContext?): ASTNode {
-        val elements = ctx!!.expr().map { visit(it) as ExprNode }
-        val typeArgs = ctx.typeArgs()?.typeExpr()?.map { parseTypeExpr(it) } ?: emptyList()
-        return SetLiteralExprNode(elements, sourceLocation(ctx), typeArgs = typeArgs)
-    }
-
-    override fun visitMap_literal(ctx: JulayParser.Map_literalContext?): ASTNode {
-        val entries = ctx!!.map_entry().map { entry ->
-            val key = visit(entry.expr(0)) as ExprNode
-            val value = visit(entry.expr(1)) as ExprNode
-            key to value
-        }
-        val typeArgs = ctx.typeArgs()?.typeExpr()?.map { parseTypeExpr(it) } ?: emptyList()
-        return MapLiteralExprNode(entries, sourceLocation(ctx), typeArgs = typeArgs)
-    }
-
     override fun visitMethod_prop_expr(ctx: JulayParser.Method_prop_exprContext?): ASTNode {
         var expr: ExprNode = visit(ctx!!.method_call()) as ExprNode
         for (id in ctx.ID()) {
@@ -1319,30 +1315,32 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
 
     override fun visitIndex_expr(ctx: JulayParser.Index_exprContext?): ASTNode {
         // Postfix method call: base DOT ID LPAREN ...
-        // Note: LPAREN() returns List<TerminalNode> (never null); check isNotEmpty().
-        if (ctx!!.DOT() != null && ctx.ID() != null && ctx.LPAREN().isNotEmpty()) {
+        // LPAREN() also matches parens in `(base).field`, so only treat as a method when a
+        // LPAREN appears after the method name.
+        val postfixId = ctx!!.ID()
+        val isPostfixMethod = ctx.DOT() != null && postfixId != null &&
+            ctx.LPAREN().any { it.symbol.tokenIndex > postfixId.symbol.tokenIndex }
+        if (isPostfixMethod) {
             val base: ExprNode = when {
                 ctx.index_expr() != null -> visit(ctx.index_expr()) as ExprNode
                 ctx.fun_call() != null -> visit(ctx.fun_call()) as ExprNode
                 ctx.field_access() != null -> visit(ctx.field_access()) as ExprNode
-                ctx.collection_literal() != null -> visit(ctx.collection_literal()) as ExprNode
                 ctx.expr().isNotEmpty() -> visit(ctx.expr(0)) as ExprNode
                 else -> throw RuntimeException("Invalid method call base at ${ctx.text}")
             }
             val args = ctx.call_arg().map { visitCallArg(it) }
-            return MethodCallExprNode(base, ctx.ID().text, args, sourceLocation(ctx))
+            return MethodCallExprNode(base, postfixId.text, args, sourceLocation(ctx))
         }
         // Postfix .field: ... DOT ID
-        if (ctx.DOT() != null && ctx.ID() != null) {
+        if (ctx.DOT() != null && postfixId != null) {
             val base: ExprNode = when {
                 ctx.index_expr() != null -> visit(ctx.index_expr()) as ExprNode
                 ctx.fun_call() != null -> visit(ctx.fun_call()) as ExprNode
                 ctx.field_access() != null -> visit(ctx.field_access()) as ExprNode
-                ctx.collection_literal() != null -> visit(ctx.collection_literal()) as ExprNode
                 ctx.expr().isNotEmpty() -> visit(ctx.expr(0)) as ExprNode
                 else -> throw RuntimeException("Invalid member-access base at ${ctx.text}")
             }
-            return MemberAccessExprNode(base, ctx.ID().text, sourceLocation(ctx))
+            return MemberAccessExprNode(base, postfixId.text, sourceLocation(ctx))
         }
         // Indexing: base [ expr ]
         val exprs = ctx.expr()
@@ -1354,7 +1352,6 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
             ctx.index_expr() != null -> visit(ctx.index_expr()) as ExprNode
             ctx.fun_call() != null -> visit(ctx.fun_call()) as ExprNode
             ctx.field_access() != null -> visit(ctx.field_access()) as ExprNode
-            ctx.collection_literal() != null -> visit(ctx.collection_literal()) as ExprNode
             exprs.size >= 2 -> visit(exprs[0]) as ExprNode
             else -> throw RuntimeException("Invalid index_expr at ${ctx.text}")
         }

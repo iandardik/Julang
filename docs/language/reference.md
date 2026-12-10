@@ -11,13 +11,13 @@ Compact cheat sheet. For explanations, use the other chapters.
 `guard` `before` `transit` `error` `after`  
 `also` `with` `this` `init`  
 `forall` `exists` `if` `else` `let` `when` `in` `to`  
-`true` `false` `listOf` `setOf` `mapOf`
+`true` `false`
 
 `let` has two forms: expression `let (name : Type := init) body` (braces optional; [Types and expressions](types-and-expressions.md#expression-let)) and transit statement `let name : Type := expr` ([Side effects](effects.md#transit-statement-let)).
 
 `this.x` in a proc / leaf-spec action body always means state variable `x` (even when an action arg is also named `x`); bare names still prefer args. See [Processes](processes.md#this-vs-action-args).
 
-`to` is only legal inside `mapOf(...)`. `listOf` / `setOf` / `mapOf` require `import julay.funlib.<name>`.
+`a to b` constructs a standard-library `Pair<A, B>`. To name the type, use `import julay.typelib.pair.Pair`. Import the collection constructors as `julay.funlib.<name>`.
 
 ## Operators
 
@@ -30,7 +30,7 @@ Compact cheat sheet. For explanations, use the other chapters.
 | Assign | `:=` |
 | Models | `\|=` (system with guarantee) |
 | Parallel | `\|\|` |
-| Other | `.` `->` (lambdas / `when` / `error` arms), `to` (only inside `mapOf`); funlib `listOf` / `setOf` / `mapOf` / `splice` / `allDistinct`; collection `.keys` / `.length` / `.filter` / `.map` / `.associateWith` / `.fold` / `.toSet` / `.toList` / `.remove` — [Collections](collections.md); TLA limits — [Specifications](specifications.md#tla-translation-limits) |
+| Other | `.` `->` (lambdas / `when` / `error` arms), `to` (pair construction), collection constructors and methods — [Collections](collections.md) |
 
 ## Top-level declarations
 

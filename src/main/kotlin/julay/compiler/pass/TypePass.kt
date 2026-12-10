@@ -378,6 +378,7 @@ fun ASTNode.typePass(
     is WhenExprNode -> typePassWhen(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
     is ObjClassLiteralExprNode -> typePassObjClassLiteral(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
     is FieldAccessExprNode -> typePassFieldAccess(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
+    is FieldAccessOnExprNode -> typePassFieldAccessOnExpr(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
     is ThisAccessExprNode -> typePassThisAccess(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
     is MemberAccessExprNode -> typePassMemberAccess(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
     is MethodCallExprNode -> typePassMethodCall(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
@@ -938,6 +939,9 @@ private fun CallStmtNode.typePassCallStmt(
     funBuiltinEnv: Map<String, FunBuiltin>,
 ): List<CompileError> {
     funBuiltinEnv[callName()]?.let { builtin ->
+        if (builtin.collectionConstructor != null) {
+            return listOf(OneLocCompileError(programLocation(), "${callName()} must be used as a value"))
+        }
         resolveBuiltin(builtin)
         if (callTypeArgs().isNotEmpty()) {
             return listOf(
@@ -1775,6 +1779,21 @@ private fun peerStateRefType(
     }
 }
 
+private fun FieldAccessOnExprNode.typePassFieldAccessOnExpr(
+    symbolEnv: Map<String, Type>,
+    registry: ObjClassRegistry,
+    funEnv: Map<String, FunNode>,
+    typeParamEnv: Map<String, Type>,
+    funBuiltinEnv: Map<String, FunBuiltin>,
+): List<CompileError> {
+    val errors = baseExpr.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
+    if (errors.isNotEmpty()) return errors
+    val (type, message) = resolveAccessPath(baseExpr.getType(), fieldPath)
+    if (type == null) return listOf(OneLocCompileError(programLocation(), message ?: "Cannot resolve field access"))
+    setInferredType(TypePassType.Inferred(valueView(type)))
+    return emptyList()
+}
+
 private fun MemberAccessExprNode.typePassMemberAccess(
     symbolEnv: Map<String, Type>,
     registry: ObjClassRegistry,
@@ -2561,8 +2580,8 @@ private fun FunCallExprNode.typePassFunCall(
         inferExprType(symbolEnv)
         return emptyList()
     }
-    val funNode = funEnv[callName()]
-        ?: return listOf(
+    val callee = if (callName() == PAIR_OPERATOR_CALLEE) resolvedFunOrNull() else funEnv[callName()]
+    val funNode = callee ?: return listOf(
             OneLocCompileError(
                 programLocation(),
                 unknownFunctionMessage(callName(), registry),
@@ -2757,17 +2776,6 @@ private fun resolveLiteralTypeArg(
         is TypeResolveResult.Error -> null to OneLocCompileError(loc, result.message)
     }
 
-private fun requireCollectionFunlib(
-    name: String,
-    funBuiltinEnv: Map<String, FunBuiltin>,
-    loc: ProgramLoc,
-): CompileError? =
-    if (funBuiltinEnv.containsKey(name)) {
-        null
-    } else {
-        OneLocCompileError(loc, "Unknown function \"$name\"")
-    }
-
 private fun ListLiteralExprNode.typePassListLiteral(
     symbolEnv: Map<String, Type>,
     registry: ObjClassRegistry,
@@ -2775,7 +2783,6 @@ private fun ListLiteralExprNode.typePassListLiteral(
     typeParamEnv: Map<String, Type>,
     funBuiltinEnv: Map<String, FunBuiltin>,
 ): List<CompileError> {
-    requireCollectionFunlib("listOf", funBuiltinEnv, programLocation())?.let { return listOf(it) }
     val childErrors = elements.flatMap { it.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv) }
     if (childErrors.isNotEmpty()) {
         return childErrors
@@ -2970,7 +2977,6 @@ private fun SetLiteralExprNode.typePassSetLiteral(
     typeParamEnv: Map<String, Type>,
     funBuiltinEnv: Map<String, FunBuiltin>,
 ): List<CompileError> {
-    requireCollectionFunlib("setOf", funBuiltinEnv, programLocation())?.let { return listOf(it) }
     val childErrors = elements.flatMap { it.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv) }
     if (childErrors.isNotEmpty()) {
         return childErrors
@@ -3045,11 +3051,7 @@ private fun MapLiteralExprNode.typePassMapLiteral(
     typeParamEnv: Map<String, Type>,
     funBuiltinEnv: Map<String, FunBuiltin>,
 ): List<CompileError> {
-    requireCollectionFunlib("mapOf", funBuiltinEnv, programLocation())?.let { return listOf(it) }
-    val childErrors = entries.flatMap { (k, v) ->
-        k.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv) +
-            v.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv)
-    }
+    val childErrors = entries.flatMap { it.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv) }
     if (childErrors.isNotEmpty()) {
         return childErrors
     }
@@ -3091,26 +3093,30 @@ private fun MapLiteralExprNode.typePassMapLiteral(
             ),
         )
     }
-    val keyType = entries[0].first.getType()
-    val valueType = entries[0].second.getType()
-    val keyMismatch = entries.drop(1).filter { it.first.getType() != keyType }
-    if (keyMismatch.isNotEmpty()) {
-        return keyMismatch.map {
-            OneLocCompileError(
-                it.first.programLocation(),
-                "Expected map keys to have type $keyType but got ${it.first.getType()}",
+    val pairTypes = entries.map { entry ->
+        val pair = entry.getType() as? ObjClassType
+        if (pair?.templateName != "Pair") {
+            return listOf(OneLocCompileError(
+                entry.programLocation(), "Expected mapOf argument of type Pair<K, V> but got ${entry.getType()}",
+            ))
+        }
+        val fields = pair.fields.associate { it.name to it.type }
+        fields.getValue("first") to fields.getValue("second")
+    }
+    val (keyType, valueType) = pairTypes.first()
+    val mismatches = entries.zip(pairTypes).mapNotNull { (entry, types) ->
+        val (key, value) = types
+        when {
+            key != keyType -> OneLocCompileError(
+                entry.programLocation(), "Expected map keys to have type $keyType but got $key",
             )
+            value != valueType -> OneLocCompileError(
+                entry.programLocation(), "Expected map values to have type $valueType but got $value",
+            )
+            else -> null
         }
     }
-    val valueMismatch = entries.filter { it.second.getType() != valueType }
-    if (valueMismatch.isNotEmpty()) {
-        return valueMismatch.map {
-            OneLocCompileError(
-                it.second.programLocation(),
-                "Expected map values to have type $valueType but got ${it.second.getType()}",
-            )
-        }
-    }
+    if (mismatches.isNotEmpty()) return mismatches
     val resolved = resolvedMapTypeOrNull()
     if (resolved != null) {
         if (keyType != resolved.keyType) {

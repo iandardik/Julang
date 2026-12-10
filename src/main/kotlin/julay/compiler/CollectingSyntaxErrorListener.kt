@@ -2,6 +2,7 @@ package julay.compiler
 
 import julay.parser.JulayLexer
 import org.antlr.v4.runtime.BaseErrorListener
+import org.antlr.v4.runtime.BufferedTokenStream
 import org.antlr.v4.runtime.Parser
 import org.antlr.v4.runtime.RecognitionException
 import org.antlr.v4.runtime.Recognizer
@@ -60,7 +61,7 @@ internal fun rewriteSyntaxError(
     // (inside a set) or `setOf(Message(\n  field :='`. Prefer the innermost type name.
     if (msg.contains("no viable alternative at input") && msg.contains(":=")) {
         val names = Regex("""([A-Za-z_][A-Za-z0-9_]*)\(""").findAll(msg).map { it.groupValues[1] }.toList()
-        val name = names.lastOrNull { it !in setOf("listOf", "setOf", "mapOf") }
+        val name = names.lastOrNull()
         if (name != null && msg.substringAfter("$name(").contains(":=")) {
             return "Object values use braces: $name { field := ... }, not $name(...)"
         }
@@ -68,12 +69,10 @@ internal fun rewriteSyntaxError(
 
     // `pos := Point(x := 0)` — parser finishes `Point` as an expression, then `(` is
     // "extraneous" at statement level. Same shape for invalid named call args.
-    if ((msg.contains("extraneous input '('") || msg.contains("mismatched input '('")) &&
-        looksLikeObjFieldAssignAfterParen(offendingSymbol, recognizer)
-    ) {
-        val name = previousIdentifier(offendingSymbol, recognizer) ?: "Name"
-        return "Julay does not support $name(field := ...) with parentheses; " +
-            "for object values write $name { field := ... }"
+    if (msg.contains("extraneous input '('") || msg.contains("mismatched input '('")) {
+        objectLiteralNameAfterParen(offendingSymbol, recognizer)?.let { name ->
+            return "Object values use braces: $name { field := ... }, not $name(...)"
+        }
     }
 
     // `(1, 2)` mistaken for a list / tuple
@@ -183,33 +182,34 @@ private fun looksLikeThenAfterIf(
 }
 
 /**
- * After an offending `(`, look ahead for `ID :=` (object field assign syntax).
+ * Recover the innermost callee of `outer(Inner(field := ...))` or `Inner(field := ...)`.
  */
-private fun looksLikeObjFieldAssignAfterParen(
+private fun objectLiteralNameAfterParen(
     offendingSymbol: Any?,
     recognizer: Recognizer<*, *>?,
-): Boolean {
-    val token = offendingSymbol as? Token ?: return false
-    val parser = recognizer as? Parser ?: return false
-    val stream = parser.tokenStream ?: return false
-    var i = token.tokenIndex + 1
-    var sawId = false
-    while (i < stream.size()) {
-        val next = stream.get(i)
-        if (next.channel != Token.DEFAULT_CHANNEL) {
-            i++
-            continue
+): String? {
+    val token = offendingSymbol as? Token ?: return null
+    val parser = recognizer as? Parser ?: return null
+    val stream = parser.tokenStream ?: return null
+    var name = previousIdentifier(token, parser) ?: return null
+    // Recovery can report the opening parenthesis before the next tokens are buffered.
+    (stream as? BufferedTokenStream)?.fill()
+    fun nextDefault(after: Token): Token? =
+        (after.tokenIndex + 1 until stream.size()).asSequence()
+            .map { stream.get(it) }.firstOrNull { it.channel == Token.DEFAULT_CHANNEL }
+    var open = token
+    while (true) {
+        val field = nextDefault(open)?.takeIf { it.type == JulayLexer.ID } ?: return null
+        val separator = nextDefault(field) ?: return null
+        when (separator.type) {
+            JulayLexer.ASGN_EQ -> return name
+            JulayLexer.LPAREN -> {
+                name = field.text
+                open = separator
+            }
+            else -> return null
         }
-        if (next.type == Token.EOF) return false
-        if (!sawId) {
-            if (next.type != JulayLexer.ID) return false
-            sawId = true
-            i++
-            continue
-        }
-        return next.type == JulayLexer.ASGN_EQ
     }
-    return false
 }
 
 private fun previousIdentifier(

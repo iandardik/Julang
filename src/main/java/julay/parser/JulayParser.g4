@@ -20,9 +20,6 @@ name_id
     | SERVICE
     | CLIENT
     | STATIC
-    | LISTOF
-    | SETOF
-    | MAPOF
     ;
 
 decl
@@ -323,12 +320,11 @@ call_stmt
 expr
     : literal
     | LPAREN expr RPAREN
-    | collection_literal
     | method_prop_expr
     | index_expr
+    | fun_call
     | field_access
     | record_literal
-    | fun_call
     | handler_ref
     | NOT expr
     // Prefix & / | are no-ops (TLA+ style formatting); same precedence as ~
@@ -353,6 +349,7 @@ expr
     | <assoc=right> expr IMPLIES expr
     // Biconditional binds looser than implication
     | expr IFF expr
+    | expr TO expr
     | IF LPAREN expr RPAREN (LCURLY expr RCURLY | expr) ELSE (LCURLY expr RCURLY | expr)
     | LET LPAREN ID COLON typeExpr ASGN_EQ expr RPAREN (LCURLY expr RCURLY | expr)
     | WHEN LPAREN expr RPAREN LCURLY when_subject_arm+ RCURLY
@@ -396,36 +393,14 @@ literal
     | STRING
     ;
 
-collection_literal
-    : list_literal
-    | set_literal
-    | map_literal
-    ;
-
-list_literal
-    : LISTOF typeArgs? LPAREN (expr (COMMA expr)*)? RPAREN
-    ;
-
-set_literal
-    : SETOF typeArgs? LPAREN (expr (COMMA expr)*)? RPAREN
-    ;
-
-map_literal
-    : MAPOF typeArgs? LPAREN (map_entry (COMMA map_entry)*)? RPAREN
-    ;
-
-map_entry
-    : expr TO expr
-    ;
-
 index_expr
     : index_expr LBRACK expr RBRACK
     | index_expr DOT ID LPAREN (call_arg (COMMA call_arg)*)? RPAREN
     | index_expr DOT ID
-    | (fun_call | field_access | collection_literal | LPAREN expr RPAREN) LBRACK expr RBRACK
-    | (fun_call | field_access | collection_literal | LPAREN expr RPAREN) DOT ID LPAREN (call_arg (COMMA call_arg)*)? RPAREN
+    | (fun_call | field_access | LPAREN expr RPAREN) LBRACK expr RBRACK
+    | (fun_call | field_access | LPAREN expr RPAREN) DOT ID LPAREN (call_arg (COMMA call_arg)*)? RPAREN
     // Do NOT include field_access here: ID.DOT.ID must stay field_access (Leaf.var / obj fields).
-    | (fun_call | collection_literal | LPAREN expr RPAREN) DOT ID
+    | (fun_call | LPAREN expr RPAREN) DOT ID
     ;
 
 // method call (requires LPAREN) with optional trailing property access: xs.filter(...).length

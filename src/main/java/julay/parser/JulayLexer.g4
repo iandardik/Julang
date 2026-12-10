@@ -42,9 +42,6 @@ TO : 'to' ;
 ARROW : '->' ;
 IMPORT : 'import' ;
 EXPORT : 'export' ;
-LISTOF : 'listOf' ;
-SETOF : 'setOf' ;
-MAPOF : 'mapOf' ;
 
 
 TYPE : 'type' ;

@@ -1,0 +1,4 @@
+source: regression/input/map/map-non-pair.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - 'Expected mapOf argument of type Pair<K, V> but got Lookalike'

@@ -136,16 +136,19 @@ ok := allDistinct(listOf(1, 2, 3))
 
 ## `Map<K, V>`
 
-### Literals
+### Construction
 
 ```jul
 import julay.funlib.mapOf
+import julay.typelib.pair.Pair
 
 mp := mapOf("a" to 1, "b" to 2)
 empty : Map<String, Int> := mapOf()
+entry : Pair<String, Int> := "c" to 3
+single := mapOf(entry)
 ```
 
-The keyword `to` is only legal inside `mapOf(...)`.
+`mapOf` takes zero or more pairs with matching key and value types. A [pair](types-and-expressions.md#pairs) can be stored in a variable or returned by a function. The `Pair` import is only required when you name the type, as in the declaration of `entry` above.
 
 ### Operators and membership
 

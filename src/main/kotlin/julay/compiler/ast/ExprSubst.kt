@@ -103,7 +103,7 @@ fun substituteExpr(expr: ExprNode, name: String, replacement: ExprNode): ExprNod
             typeArgs = expr.typeArgs,
         ).withTypeOf(expr)
         is MapLiteralExprNode -> MapLiteralExprNode(
-            expr.entries.map { (k, v) -> substituteExpr(k, name, replacement) to substituteExpr(v, name, replacement) },
+            expr.entries.map { substituteExpr(it, name, replacement) },
             expr.programLocation(),
             expr.resolvedMapTypeOrNull(),
             typeArgs = expr.typeArgs,
@@ -219,7 +219,7 @@ fun exprReferencesSymbol(expr: ExprNode, symbol: String): Boolean {
         is ObjClassLiteralExprNode -> expr.fieldEntries.any { exprReferencesSymbol(it.second, symbol) }
         is ListLiteralExprNode -> expr.elements.any { exprReferencesSymbol(it, symbol) }
         is SetLiteralExprNode -> expr.elements.any { exprReferencesSymbol(it, symbol) }
-        is MapLiteralExprNode -> expr.entries.any { exprReferencesSymbol(it.first, symbol) || exprReferencesSymbol(it.second, symbol) }
+        is MapLiteralExprNode -> expr.entries.any { exprReferencesSymbol(it, symbol) }
         is IndexExprNode ->
             exprReferencesSymbol(expr.base, symbol) || exprReferencesSymbol(expr.index, symbol)
         is FunCallExprNode -> expr.callArgs().any { exprReferencesSymbol(it, symbol) }
@@ -273,10 +273,7 @@ fun collectThisAccessStateVars(expr: ExprNode): Set<String> {
         is ObjClassLiteralExprNode -> expr.fieldEntries.flatMap { collectThisAccessStateVars(it.second) }.toSet()
         is ListLiteralExprNode -> expr.elements.flatMap { collectThisAccessStateVars(it) }.toSet()
         is SetLiteralExprNode -> expr.elements.flatMap { collectThisAccessStateVars(it) }.toSet()
-        is MapLiteralExprNode ->
-            expr.entries.flatMap {
-                collectThisAccessStateVars(it.first) + collectThisAccessStateVars(it.second)
-            }.toSet()
+        is MapLiteralExprNode -> expr.entries.flatMap { collectThisAccessStateVars(it) }.toSet()
         is IndexExprNode ->
             collectThisAccessStateVars(expr.base) + collectThisAccessStateVars(expr.index)
         is FunCallExprNode -> expr.callArgs().flatMap { collectThisAccessStateVars(it) }.toSet()
@@ -327,7 +324,7 @@ fun collectFunCallNames(expr: ExprNode): Set<String> {
         is ObjClassLiteralExprNode -> expr.fieldEntries.flatMap { collectFunCallNames(it.second) }.toSet()
         is ListLiteralExprNode -> expr.elements.flatMap { collectFunCallNames(it) }.toSet()
         is SetLiteralExprNode -> expr.elements.flatMap { collectFunCallNames(it) }.toSet()
-        is MapLiteralExprNode -> expr.entries.flatMap { collectFunCallNames(it.first) + collectFunCallNames(it.second) }.toSet()
+        is MapLiteralExprNode -> expr.entries.flatMap { collectFunCallNames(it) }.toSet()
         is IndexExprNode -> collectFunCallNames(expr.base) + collectFunCallNames(expr.index)
         is SymbolValueExprNode -> emptySet()
         is QuantifiedExprNode -> collectFunCallNames(expr.quantifiedBody())

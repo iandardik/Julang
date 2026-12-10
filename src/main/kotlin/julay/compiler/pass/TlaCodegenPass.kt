@@ -4563,7 +4563,7 @@ private fun emitPeerPropPath(baseRendered: String, rootType: Type?, path: List<S
 internal fun collectUserFunNodesFromExpr(expr: ExprNode, into: MutableSet<FunNode>) {
     when (expr) {
         is FunCallExprNode -> {
-            expr.resolvedFunOrNull()?.let { into += it }
+            if (expr.callName() != PAIR_OPERATOR_CALLEE) expr.resolvedFunOrNull()?.let { into += it }
             expr.namedFunArgNodeOrNull()?.let { into += it }
             expr.callArgs().forEach { collectUserFunNodesFromExpr(it, into) }
             expr.specializedBodyOrNull()?.let { collectUserFunNodesFromExpr(it, into) }
@@ -6256,6 +6256,10 @@ internal fun exprToTla(
         }
         is FunCallExprNode -> {
             when (expr.callName()) {
+                PAIR_OPERATOR_CALLEE -> {
+                    val (first, second) = expr.callArgs()
+                    "[first |-> ${rec(first, prec = PREC_BOTTOM)}, second |-> ${rec(second, prec = PREC_BOTTOM)}]"
+                }
                 "length" -> {
                     val arg = expr.callArgs().singleOrNull()
                         ?: unresolvedTlaCall("function", "length")
@@ -6317,8 +6321,16 @@ internal fun exprToTla(
                 "[__k \\in {} |-> $valDefault]"
             } else {
                 // TLC `:>` / `@@` (EXTENDS TLC).
-                expr.entries.joinToString(" @@ ") { (k, v) ->
-                    "(${rec(k)} :> ${rec(v)})"
+                val taken = (argNames + bareStateVars + reservedNames + stateVarNames.values + symbolOverrides.values).toMutableSet()
+                expr.entries.joinToString(" @@ ") { entry ->
+                    val operands = entry.inlinePairOperands()
+                    if (operands != null) {
+                        val (key, value) = operands
+                        "(${rec(key)} :> ${rec(value)})"
+                    } else {
+                        val pairName = allocTlaName("mapEntry", taken)
+                        "(LET $pairName == ${rec(entry, prec = PREC_BOTTOM)} IN ($pairName.first :> $pairName.second))"
+                    }
                 }
             }
         }

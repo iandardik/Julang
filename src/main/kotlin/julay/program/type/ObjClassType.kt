@@ -8,6 +8,7 @@ import julay.program.Variable
 class ObjClassType(
     val name: String,
     val fields: List<Variable>,
+    val templateName: String = name,
 ) : Type {
     val constructorName: String = "mk-$name"
 

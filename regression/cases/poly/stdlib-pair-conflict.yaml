@@ -1,0 +1,4 @@
+source: regression/input/poly/stdlib-pair-conflict.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - 'Type "Pair" conflicts with the standard-library type julay.typelib.pair.Pair'

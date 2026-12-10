@@ -1,0 +1,55 @@
+import julay.typelib.pair.Pair
+import julay.funlib.mapOf
+import julay.funlib.listOf
+import julay.funlib.setOf
+import julay.funlib.println
+import julay.funlib.exitProgram
+
+fun makePair(key : String, value : Int) : Int = value + 100
+fun flip<A, B>(entry : Pair<A, B>) : Pair<B, A> = entry.second to entry.first
+fun returnedEntry() : Pair<String, Int> = "second" to 20
+
+static proc PairMapDriver {
+    var saved : Pair<String, Int>
+    var nested : Pair<Pair<Int, Boolean>, String>
+    var table : Map<String, Int>
+    var ready : Boolean
+
+    constructor initially(args : List<String>) {
+        transit:
+            saved := flip(10 to "first")
+            nested := (1 + 2 to false) to "nested"
+            table := mapOf()
+            ready := false
+    }
+
+    internal transition populate() {
+        guard: ~ready
+        transit:
+            table := mapOf<String, Int>(saved, returnedEntry(), "third" to 30)
+            ready := true
+    }
+
+    internal transition finish() {
+        guard:
+            & ready
+            & table["first"] = 10
+            & table["second"] = 20
+            & table["third"] = 30
+            & nested.first.first = 3
+            & nested.first.second = false
+            & nested.second = "nested"
+            & (makePair("separate", 1) = 101)
+            & listOf<Int>(7)[1] = 7
+            & 2 in setOf<Int>(2)
+        after:
+            println("pairs and maps ok")
+            exitProgram(0)
+    }
+}
+
+proc StdlibPairMap := PairMapDriver
+invariant EntriesPresent := PairMapDriver.ready =>
+    ("first" in PairMapDriver.table & "second" in PairMapDriver.table & "third" in PairMapDriver.table)
+spec StdlibPairMapSpec := StdlibPairMap |= EntriesPresent
+compile StdlibPairMap, StdlibPairMapSpec

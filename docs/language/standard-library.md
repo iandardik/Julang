@@ -1,6 +1,6 @@
 # Standard library
 
-Julay ships **builtins** and **funlib** helpers under `julay.funlib`. Import what you need; search order is described in [Modules](modules.md).
+Julay ships **builtins** and **funlib** helpers under `julay.funlib`, plus shared types under `julay.typelib`. Import what you need; search order is described in [Modules](modules.md).
 
 There is **no** `julay.proclib`. Use `serveHttp` for HTTP serving and [delay-backed child procs](effects.md#delay-backed-timers) for timers.
 
@@ -84,9 +84,13 @@ Void effectful functions belong in `before:` / `after:`. Value-returning IO may 
 
 Guard-unsafe functions throw at compile/check time if used where a pure guard encoding is required.
 
-## Optional
+## Typelib
 
-`import julay.optional.Optional`, `julay.optional.some`, and `julay.optional.none`. Julang has no sum types, so `Optional<T>` is a product:
+Stdlib types live under `stdlib/julay/typelib/` and are imported as `julay.typelib.<module>.<name>`.
+
+### Optional
+
+`import julay.typelib.optional.Optional`, `julay.typelib.optional.some`, and `julay.typelib.optional.none`. Julang has no sum types, so `Optional<T>` is a product:
 
 ```jul
 obj Optional<T> {
@@ -101,6 +105,10 @@ obj Optional<T> {
 `.present` / `.value` are ordinary field reads (guard-safe). Equality is structural: `some(5) ~= none(0)` even when the placeholder is `0`.
 
 See also [Types and expressions](types-and-expressions.md) (polymorphic objs, callable ref types `~>`).
+
+### Pair
+
+`import julay.typelib.pair.Pair` to name `Pair<A, B>` in annotations or record literals. The `to` operator and `mapOf(...)` can infer pairs without that import. Details: [Types and expressions — Pairs](types-and-expressions.md#pairs).
 
 ## See also
 

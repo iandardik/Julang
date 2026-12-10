@@ -24,6 +24,7 @@ import node.protocol.NodeSet
 
 - User modules: `import path.to.Name` resolves to a `.jul` file on the search path (e.g. `printer.Printer` → `printer.jul` exporting `Printer`).
 - Funlib / builtins (pure helpers and effectful functions): `julay.funlib.*` — see [Standard library](standard-library.md)
+- Typelib (stdlib types): `julay.typelib.optional.*`, `julay.typelib.pair.Pair` — see [Standard library](standard-library.md) and [Types and expressions](types-and-expressions.md#pairs)
 - **Types** (including uninterpreted domains) may be `export`ed and imported like other decls; pin delayed models on the compiling spec, not on the export (see [Specifications](specifications.md#delayed-models)).
 
 
@@ -49,6 +50,7 @@ Details: [Getting started](../getting-started.md), [Tooling](../tooling.md).
 | Your modules | `server.ServerLogic` | Next to the entry file or on `-L` / `JULAY_PATH` |
 | Apis | `node.rpc_out.RpcOut` | Composition units: resident `proc:` + `calls:` procfuns; see [Composition and actions](composition-and-actions.md#apis) |
 | Funlib / builtins | `julay.funlib.length`, `serveHttp`, `delayMillis`, … | Functions and effect builtins; require import |
+| Typelib | `julay.typelib.optional.Optional`, `julay.typelib.pair.Pair` | Stdlib types under `stdlib/julay/typelib/`; require import |
 
 ## See also
 

@@ -6,15 +6,40 @@ import julay.parser.JulayLexer
 import julay.parser.JulayParser
 import julay.program.library.JULAY_FUNLIB
 import julay.program.library.JULAY_MODULE
-import julay.program.library.JULAY_OPTIONAL
+import julay.program.library.JULAY_PAIR
+import julay.program.library.JULAY_TYPELIB
 import julay.program.library.LibraryRegistry
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
+import org.antlr.v4.runtime.tree.ParseTree
 import java.nio.file.Path
 import kotlin.io.path.nameWithoutExtension
 import kotlin.io.path.pathString
 
-private data class ParseResult(val root: RootNode, val ok: Boolean)
+private val PAIR_MODULE = LibraryRegistry.typelibModulePath(JULAY_PAIR)
+private val PAIR_TYPE_IMPORT = LibraryRegistry.typelibSymbolPath(JULAY_PAIR, "Pair")
+
+private data class ParseResult(val tree: JulayParser.RootContext, val usesPairOperator: Boolean)
+
+private fun explicitPairTypeUses(tree: ParseTree, sourcePath: Path): List<ProgramLoc> {
+    val lines = linkedSetOf<Int>()
+    fun walk(node: ParseTree, pairTypeParameterInScope: Boolean) {
+        val typeParams = when (node) {
+            is JulayParser.Fun_declContext -> node.typeParams()
+            is JulayParser.Type_declContext -> node.typeParams()
+            else -> null
+        }
+        val pairIsTypeParameter = pairTypeParameterInScope || typeParams?.ID()?.any { it.text == "Pair" } == true
+        if (node is JulayParser.TypeAtomContext && node.ID()?.text == "Pair" &&
+            (!pairIsTypeParameter || node.typeArgs() != null)
+        ) {
+            lines += node.ID().symbol.line
+        }
+        for (i in 0 until node.childCount) walk(node.getChild(i), pairIsTypeParameter)
+    }
+    walk(tree, false)
+    return lines.map { SourceLoc(Pair(it, it), sourcePath) }
+}
 
 fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyList()): Pair<CompilationUnit, List<CompileError>> {
     val searchPath = buildModuleSearchPath(entryPath, extraLibraryPaths)
@@ -24,9 +49,10 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
     val reportedMissingModules = mutableSetOf<String>()
     val dirtyModules = mutableSetOf<String>()
     val dirtyLeafLocs = mutableMapOf<String, ProgramLoc>()
+    val pairUsesWithoutImport = mutableListOf<ProgramLoc>()
     val entryFallbackLoc: ProgramLoc = SourceLoc(Pair(1, 1), entryPath)
 
-    fun parseFile(path: Path): ParseResult {
+    fun parseFile(path: Path): ParseResult? {
         val input = CharStreams.fromFileName(path.pathString)
         val lexer = JulayLexer(input)
         val tokens = CommonTokenStream(lexer)
@@ -37,10 +63,8 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
         lexer.addErrorListener(syntaxListener)
         parser.addErrorListener(syntaxListener)
         val parseRoot = parser.root()
-        if (parser.numberOfSyntaxErrors > 0) {
-            return ParseResult(emptyRootNode(path), ok = false)
-        }
-        return ParseResult(ASTBuilder(path).visit(parseRoot) as RootNode, ok = true)
+        if (parser.numberOfSyntaxErrors > 0) return null
+        return ParseResult(parseRoot, tokens.tokens.any { it.type == JulayLexer.TO })
     }
 
     fun registerModuleSymbols(module: LoadedModule, symbols: MutableMap<String, ResolvedSymbol>) {
@@ -53,9 +77,9 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
                 // Funlib .jul modules may export several funs; import as julay.funlib.<funName>.
                 module.modulePath.startsWith("$JULAY_MODULE.$JULAY_FUNLIB.") ->
                     LibraryRegistry.funlibModulePath(decl.name())
-                // optional.jul exports Optional / some / none as julay.optional.<name>.
-                module.modulePath == "$JULAY_MODULE.$JULAY_OPTIONAL" ->
-                    qualifiedKey(listOf(JULAY_MODULE, JULAY_OPTIONAL, decl.name()))
+                // Typelib modules export each decl as julay.typelib.<module>.<name>.
+                module.modulePath.startsWith("$JULAY_MODULE.$JULAY_TYPELIB.") ->
+                    "${module.modulePath}.${decl.name()}"
                 // Proclib: one primary export matching the module file (e.g. Timer).
                 module.modulePath.startsWith("$JULAY_MODULE.") ->
                     module.modulePath
@@ -108,7 +132,8 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
         val sourcePath = if (isEntry) {
             entryPath
         } else {
-            resolveModuleSourcePath(modulePath, searchPath) ?: run {
+            // The Pair expression must always bind the shipped record and its helper.
+            resolveModuleSourcePath(modulePath, if (modulePath == PAIR_MODULE) emptyList() else searchPath) ?: run {
                 errors.add(
                     OneLocCompileError(
                         errorLoc,
@@ -123,17 +148,18 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
         loadingStack.add(modulePath)
 
         val parseResult = parseFile(sourcePath)
-        if (!parseResult.ok) {
+        if (parseResult == null) {
             loadingStack.removeLast()
             markDirty(modulePath, SourceLoc(Pair(1, 1), sourcePath))
             return cacheStub(modulePath, sourcePath, isEntry)
         }
-        val root = parseResult.root
+        val syntaxRoot = ASTBuilder(sourcePath, stdlibPairModule = !isEntry && modulePath == PAIR_MODULE)
+            .visit(parseResult.tree) as RootNode
 
         val errorsBefore = errors.size
 
         if (!isEntry) {
-            root.declNodes().filterIsInstance<CompileNode>().forEach { compile ->
+            syntaxRoot.declNodes().filterIsInstance<CompileNode>().forEach { compile ->
                 errors.add(
                     OneLocCompileError(
                         compile.programLocation(),
@@ -143,16 +169,26 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
             }
         }
 
-        root.importNodes().forEach { importNode ->
+        if (parseResult.usesPairOperator) {
+            val child = loadModule(PAIR_MODULE, isEntry = false, requestedFrom = syntaxRoot.programLocation())
+            noteChildDependency(modulePath, child, syntaxRoot.programLocation())
+        }
+
+        syntaxRoot.importNodes().forEach { importNode ->
             val parts = importNode.qualifiedName().parts()
             if (parts.size >= 2) {
-                if (FunBuiltinRegistry.resolveQualified(parts) != null) {
+                val importLoc = importNode.programLocation()
+                val builtin = FunBuiltinRegistry.resolveQualified(parts)
+                if (builtin != null) {
+                    if (builtin.collectionConstructor == CollectionConstructor.Map) {
+                        val child = loadModule(PAIR_MODULE, isEntry = false, requestedFrom = importLoc)
+                        noteChildDependency(modulePath, child, importLoc)
+                    }
                     return@forEach
                 }
                 if (LibraryRegistry.isProclibImport(parts) && LibraryRegistry.isKotlinLibrary(parts[2])) {
                     return@forEach
                 }
-                val importLoc = importNode.programLocation()
                 // Funlib .jul: import julay.funlib.<funName>. Load a same-named file if present,
                 // and always load packaged funlib modules (e.g. math.jul exporting max/min).
                 if (LibraryRegistry.isFunlibImport(parts)) {
@@ -171,9 +207,9 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
                     }
                     return@forEach
                 }
-                if (LibraryRegistry.isOptionalImport(parts)) {
+                if (LibraryRegistry.isTypelibImport(parts)) {
                     val child = loadModule(
-                        "$JULAY_MODULE.$JULAY_OPTIONAL",
+                        LibraryRegistry.typelibModulePath(parts[2]),
                         isEntry = false,
                         requestedFrom = importLoc,
                     )
@@ -190,7 +226,7 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
             }
         }
 
-        collectJulayStdlibModulePaths(root).forEach { stdlibPath ->
+        collectJulayStdlibModulePaths(syntaxRoot).forEach { stdlibPath ->
             val child = loadModule(stdlibPath, isEntry = false, requestedFrom = null)
             noteChildDependency(modulePath, child, entryFallbackLoc)
         }
@@ -198,12 +234,29 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
         val moduleSymbolsSnapshot = mutableMapOf<String, ResolvedSymbol>()
         loaded.values.forEach { registerModuleSymbols(it, moduleSymbolsSnapshot) }
         val (moduleImportTable, importErrors) = buildImportTable(
-            root,
+            syntaxRoot,
             sourcePath,
             moduleSymbolsSnapshot,
             reportedMissingModules,
         )
         errors.addAll(importErrors)
+
+        val importedPair = moduleImportTable.shortNames["Pair"] as? ResolvedSymbol.ImportedDecl
+        if ((isEntry || modulePath != PAIR_MODULE) && importedPair?.modulePath != PAIR_MODULE) {
+            pairUsesWithoutImport += explicitPairTypeUses(parseResult.tree, sourcePath)
+        }
+
+        val collectionImports = moduleImportTable.shortNames.mapNotNull { (name, symbol) ->
+            (symbol as? ResolvedSymbol.FunLib)?.builtin?.collectionConstructor?.let { name to it }
+        }.toMap()
+        val pairHelper = if (parseResult.usesPairOperator) {
+            loaded[PAIR_MODULE]?.root?.declNodes()?.filterIsInstance<FunNode>()?.singleOrNull {
+                it.name() == PAIR_OPERATOR_CALLEE
+            }
+        } else null
+        val root = if (parseResult.usesPairOperator || collectionImports.isNotEmpty()) {
+            ASTBuilder(sourcePath, collectionImports, pairHelper, errors).visit(parseResult.tree) as RootNode
+        } else syntaxRoot
 
         val moduleDeclNames = collectDeclNames(root)
         val modulePClassNames = collectPClassNames(root)
@@ -265,6 +318,29 @@ fun loadCompilationUnit(entryPath: Path, extraLibraryPaths: List<Path> = emptyLi
     loaded.values.forEach { registerModuleSymbols(it, moduleSymbols) }
 
     val loadedList = loaded.values.filter { !it.isStub }.toList()
+
+    val stdlibPair = loaded[PAIR_MODULE]?.takeUnless { it.isEntry }
+        ?.root?.declNodes()?.filterIsInstance<ObjClassNode>()?.singleOrNull()
+    val userPairs = loadedList.filter { it.modulePath != PAIR_MODULE || it.isEntry }
+        .flatMap { it.root.declNodes() }
+        .filter { (it is ObjClassNode || it is DomainDeclNode) && it.name() == "Pair" }
+    if (stdlibPair != null) {
+        userPairs.forEach { other ->
+            errors.add(
+                TwoLocsCompileError(
+                    other.programLocation(), stdlibPair.programLocation(),
+                    "Type \"Pair\" conflicts with the standard-library type $PAIR_TYPE_IMPORT",
+                ),
+            )
+        }
+    }
+    // Implicitly loading Pair for inference does not make its source name visible.
+    // Check after loading the graph so a user-defined Pair retains normal type lookup.
+    if (userPairs.isEmpty()) {
+        pairUsesWithoutImport.forEach { loc ->
+            errors.add(OneLocCompileError(loc, "Type \"Pair\" requires import $PAIR_TYPE_IMPORT"))
+        }
+    }
 
     val allDecls = loadedList.flatMap { it.root.declNodes() }
     val mergedRoot = entryModule.root.withImportsAndDecls(entryModule.root.importNodes(), allDecls)

@@ -52,6 +52,10 @@
     "operators": {
       "patterns": [
         {
+          "name": "keyword.operator.pair.julay",
+          "match": "\\bto\\b"
+        },
+        {
           "name": "keyword.operator.logical.julay",
           "match": "<=>|=>|~=|~|&|\\|"
         },

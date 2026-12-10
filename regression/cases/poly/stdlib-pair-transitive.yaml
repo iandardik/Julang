@@ -1,0 +1,4 @@
+source: regression/input/poly/stdlib-pair-transitive.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - 'stdlib-pair-transitive.jul:line 3: Type "Pair" requires import julay.typelib.pair.Pair'

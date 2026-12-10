@@ -775,11 +775,15 @@ class FunCallExprNode(
     }
 
     override fun toString(): String {
+        if (name == PAIR_OPERATOR_CALLEE) return args.joinToString(" to ", "(", ")")
         val typeStr = if (typeArgs.isEmpty()) "" else "<${typeArgs.joinToString(", ")}>"
         val argsStr = args.joinToString(", ")
         return "$name$typeStr($argsStr)"
     }
 }
+
+internal fun ExprNode.inlinePairOperands(): List<ExprNode>? =
+    (this as? FunCallExprNode)?.takeIf { it.callName() == PAIR_OPERATOR_CALLEE }?.callArgs()
 
 private sealed interface TypeNameResolution {
     data object Unresolved : TypeNameResolution
@@ -1924,11 +1928,11 @@ class ListLiteralExprNode(
 }
 
 class MapLiteralExprNode(
-    val entries: List<Pair<ExprNode, ExprNode>>,
+    val entries: List<ExprNode>,
     private val loc: ProgramLoc,
     resolvedType: MapType? = null,
     val typeArgs: List<TypeExpr> = emptyList(),
-) : ExprNode(entries.flatMap { listOf(it.first, it.second) }) {
+) : ExprNode(entries) {
     private var mapType: MapType? = resolvedType
 
     override fun programLocation() = loc
@@ -1957,9 +1961,11 @@ class MapLiteralExprNode(
         var arr = "ctx.mkConstArray($domain, ctx.mkInt(0))"
         var keys = "ctx.mkEmptySet($domain)"
         var size = "ctx.mkInt(0)"
-        for ((k, v) in entries) {
-            val keyStr = k.toZ3GuardString(symbolTypes, argSymbols)
-            val valStr = v.toZ3GuardString(symbolTypes, argSymbols)
+        for (entry in entries) {
+            val pair = entry.getType() as ObjClassType
+            val entryStr = entry.toZ3GuardString(symbolTypes, argSymbols)
+            val keyStr = "${objClassAccessorFunName(pair.name, "first")}(ctx, $entryStr)"
+            val valStr = "${objClassAccessorFunName(pair.name, "second")}(ctx, $entryStr)"
             val wasMember = "ctx.mkSetMemberAny($keyStr, $keys)"
             arr = "mapStoreExpr(ctx, $arr, $keyStr, $valStr)"
             keys = "mapSetAddExpr(ctx, $keys, $keyStr)"
@@ -1974,8 +1980,8 @@ class MapLiteralExprNode(
             val vt = mapType?.valueType?.toKotlinTypeString()
             return if (kt != null && vt != null) "emptyMap<$kt, $vt>()" else "emptyMap()"
         }
-        val pairs = entries.joinToString(", ") { (k, v) ->
-            "${k.toTransitString(symbolTypes, argSymbols)} to ${v.toTransitString(symbolTypes, argSymbols)}"
+        val pairs = entries.joinToString(", ") { entry ->
+            "(${entry.toTransitString(symbolTypes, argSymbols)}).let { it.first to it.second }"
         }
         return "mapOf($pairs)"
     }
@@ -1987,7 +1993,7 @@ class MapLiteralExprNode(
     override fun toString(): String {
         val ann = if (typeArgs.isEmpty()) "" else "<${typeArgs.joinToString(", ")}>"
         return if (entries.isEmpty()) "mapOf$ann()"
-        else entries.joinToString(", ", prefix = "mapOf$ann(", postfix = ")") { (k, v) -> "$k to $v" }
+        else entries.joinToString(", ", prefix = "mapOf$ann(", postfix = ")")
     }
 }
 
@@ -2601,11 +2607,13 @@ class FieldAccessOnExprNode(
     val baseExpr: ExprNode,
     val fieldPath: List<String>,
     private val loc: ProgramLoc,
-    val leafType: Type,
+    leafType: Type,
 ) : ExprNode(listOf(baseExpr)) {
     init {
         setInferredType(TypePassType.Inferred(leafType))
     }
+
+    val leafType: Type get() = getType()
 
     override fun programLocation() = loc
 

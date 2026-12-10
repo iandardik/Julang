@@ -1,0 +1,7 @@
+source: regression/input/poly/stdlib-pair-map.jul
+programs:
+  - name: StdlibPairMap
+    run:
+      timeoutMs: 5000
+      expectStdoutContains:
+        - "pairs and maps ok"
