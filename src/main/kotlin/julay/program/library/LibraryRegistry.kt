@@ -6,7 +6,7 @@ const val JULAY_FUNLIB = "funlib"
 const val JULAY_OPTIONAL = "optional"
 
 object LibraryRegistry {
-    /** Former proclib modules (Timer / HttpServer) removed; use builtins instead. */
+    /** Former proclib modules (Timer / HttpServer) removed. */
     val julayStdlibNames: Set<String> = emptySet()
 
     /** `.jul` funlib modules under stdlib/julay/funlib/ (may export multiple funs). */

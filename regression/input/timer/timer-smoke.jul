@@ -1,19 +1,27 @@
-import julay.funlib.setTimer
+import julay.funlib.delayMillis
 import julay.funlib.exitProgram
 import julay.funlib.println
 
 static proc Driver {
     var step : String
+    var timer : Int := 0
 
     constructor initially(args : List<String>) {
-        transit: step := "wait"
-        after:
-            setTimer("timeout", 50)
+        transit: step := "pending"
     }
 
-    timer transition timeout() {
-        guard: step = "wait"
-        transit: step := "print"
+    transition testDelayArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 50 & ticket = timer + 1
+        transit:
+            timer := ticket
+            step := "wait"
+    }
+
+    transition testDelayElapsed(ticket : Int) {
+        transit:
+            if (step = "wait" & ticket = timer) {
+                step := "print"
+            }
     }
 
     internal transition println(msg : String) {
@@ -25,6 +33,31 @@ static proc Driver {
     }
 }
 
-proc TimerSmoke := Driver
+proc DelayWorker {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor testDelayArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition testDelaySleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return testDelayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
+    }
+}
+
+proc TimerSmoke := Driver || DelayWorker
 
 compile TimerSmoke

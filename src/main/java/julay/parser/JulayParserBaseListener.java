@@ -1,5 +1,5 @@
-package julay.parser;
 // Generated from JulayParser.g4 by ANTLR 4.13.2
+package julay.parser;
 
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ErrorNode;

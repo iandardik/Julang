@@ -14,7 +14,7 @@ Procs may be **`static proc`** (at most one occurrence; hub or static–static s
 
 ## Status
 
-Julay is a research / prototype language. Core concurrency, types, HTTP/timer builtins, Go codegen, and TLA+ emission are in active use.
+Julay is a research / prototype language. Core concurrency, types, HTTP builtins, Go codegen, and TLA+ emission are in active use.
 
 ## Requirements
 

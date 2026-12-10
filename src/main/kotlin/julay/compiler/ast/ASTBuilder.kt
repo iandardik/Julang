@@ -724,18 +724,13 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
 
     override fun visitTransition(ctx: JulayParser.TransitionContext?): ASTNode {
         val isInternal = ctx!!.INTERNAL() != null
-        val isTimer = ctx.TIMER() != null
         val isService = ctx.SERVICE() != null
         val isClient = ctx.CLIENT() != null
-        assert(!isInternal || !isTimer, "A transition cannot be both internal and timer")
         assert(!isService || !isClient, "A transition cannot be both service and client")
         assert(!isService || !isInternal, "A transition cannot be both service and internal")
         assert(!isClient || !isInternal, "A transition cannot be both client and internal")
-        assert(!isService || !isTimer, "A transition cannot be both service and timer")
-        assert(!isClient || !isTimer, "A transition cannot be both client and timer")
         val modifier = when {
             isInternal -> TSAction.SyncRole.Internal
-            isTimer -> TSAction.SyncRole.Timer
             isService -> TSAction.SyncRole.Service
             isClient -> TSAction.SyncRole.Client
             else -> TSAction.SyncRole.Default
@@ -764,7 +759,7 @@ class ASTBuilder(private val sourcePath: Path) : JulayParserBaseVisitor<ASTNode>
                 }
                 it
             }
-        return TransitionNode(modifier, name, args, body, signatureLocation(ctx, syncArgsCtx), isTimer, alsoArgs)
+        return TransitionNode(modifier, name, args, body, signatureLocation(ctx, syncArgsCtx), alsoArgs)
     }
 
     override fun visitArgs(ctx: JulayParser.ArgsContext?): ASTNode {

@@ -7,7 +7,7 @@ Compact cheat sheet. For explanations, use the other chapters.
 `proc` `static` `type` `fun` `import` `export` `compile` `spec` `invariant` `fluent`  
 `on` `initially`  
 `var` `const` `constructor` `transition` `return`  
-`service` `client` `internal` `timer`  
+`service` `client` `internal`\
 `guard` `before` `transit` `error` `after`  
 `also` `with` `this` `init`  
 `forall` `exists` `if` `else` `let` `when` `in` `to`  
@@ -80,8 +80,8 @@ Circular AG uses comma slots: `<P, A> C1 <G>` / `<G> C2 <A, Safe>` (A/G fluent).
 Pure / expression helpers: `length` · `max` · `min` · `parseInt` · `startsWith` · `split` · `trim` · `portFromUrl`  
 (`split` / `trim` / `portFromUrl`: not for guards)
 
-Effectful: `serveHttp` · `doHttpRequest` · `setTimer` · `cancelTimer` · `println` · `readln` · `readFile` · `writeFile` · `exitProgram(code)` · `delaySeconds` · `delayMillis`  
-(`cancelTimer`: transitions only; `setTimer` / `serveHttp` also OK in constructor `after:`)  
+Effectful: `serveHttp` · `doHttpRequest` · `println` · `readln` · `readFile` · `writeFile` · `exitProgram(code)` · `delaySeconds` · `delayMillis`\
+`serveHttp` is also allowed in constructor `after:`. See [Delay-backed timers](effects.md#delay-backed-timers) for timeouts.\
 (`serveHttp(port, Class.ctor ~> Class.action)` — see [Parent/child inference](children.md#http-handlers))
 
 Full tables: [Standard library](standard-library.md). Calling conventions: [Side effects](effects.md).

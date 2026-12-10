@@ -1,0 +1,4 @@
+source: regression/input/timer/removed-set-timer.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - "Unknown library julay.funlib.setTimer"

@@ -39,7 +39,6 @@ data class AlphabetOffer(
     val name: String,
     val args: List<Variable>,
     val modifier: TSAction.SyncRole,
-    val isTimer: Boolean,
     val isConstructor: Boolean,
     val loc: ProgramLoc,
     val channelKey: String,
@@ -55,11 +54,11 @@ data class AlphabetOffer(
     val isProvider: Boolean get() = isService
     val leafId: LeafActionId get() = LeafActionId(pclassKey, occurrenceId, name, isConstructor)
 
-    /** Local to one occurrence: `internal` or `timer` (does not sync across classes). */
-    val isLocal: Boolean get() = sourceInternal || isTimer
+    /** Local to one occurrence: `internal` (does not sync across classes). */
+    val isLocal: Boolean get() = sourceInternal
 
     fun signatureCompatible(other: AlphabetOffer): Boolean =
-        actionArgsCompatible(args, other.args) && isTimer == other.isTimer &&
+        actionArgsCompatible(args, other.args) &&
             sourceInternal == other.sourceInternal &&
             // Ordinary must agree on modifier; service↔client may differ.
             (isService || other.isService || isClient || other.isClient || modifier == other.modifier)
@@ -69,15 +68,14 @@ data class AlphabetOffer(
             name = name,
             args = args,
             isInternal = sourceInternal,
-            isTimer = isTimer,
             channelKey = channelKey,
         )
 }
 
 data class CompositionAlphabetResult(
-    /** External alphabet (not source-internal, not timer, not composition-hidden). */
+    /** External alphabet (not source-internal or composition-hidden). */
     val external: List<AlphabetOffer>,
-    /** All offers including hidden, source-internal, and timer (for channel binding / analyze). */
+    /** All offers including hidden and source-internal (for channel binding / analyze). */
     val allOffers: List<AlphabetOffer>,
     val channelKeys: Map<LeafActionId, String>,
     /** Distinct leaf occurrences in left-to-right composition order. */
@@ -133,10 +131,8 @@ private fun ActionDecl.toAlphabetOffer(
     isStatic: Boolean,
 ): AlphabetOffer {
     val sourceInternal = modifier == TSAction.SyncRole.Internal
-    val timer = this.isTimer || modifier == TSAction.SyncRole.Timer
     val channelKey = when {
         sourceInternal -> "$pclassKey#internal#${action.name}"
-        timer -> "$pclassKey#timer#${action.name}"
         else -> action.name
     }
     return AlphabetOffer(
@@ -146,7 +142,6 @@ private fun ActionDecl.toAlphabetOffer(
         name = action.name,
         args = action.args,
         modifier = modifier,
-        isTimer = timer,
         isConstructor = isConstructor,
         loc = loc,
         channelKey = channelKey,
@@ -235,7 +230,6 @@ fun computeCompositionAlphabet(
         val offers = templates.map { template ->
             val channelKey = when {
                 template.sourceInternal -> "$occurrenceId#internal#${template.name}"
-                template.isTimer -> "$occurrenceId#timer#${template.name}"
                 else -> template.name
             }
             template.copy(
@@ -303,7 +297,7 @@ fun composeAlphabets(
     scopeId: String,
     parentOfOcc: MutableMap<String, String> = mutableMapOf(),
 ): Pair<List<AlphabetOffer>, List<CompileError>> {
-    // Local (internal/timer) and already composition-hidden offers never re-sync at an outer step;
+    // Local (internal) and already composition-hidden offers never re-sync at an outer step;
     // they pass through with their channel keys (binary sync scoping).
     val leftSettled = left.filter { it.isLocal || it.compositionHidden }
     val rightSettled = right.filter { it.isLocal || it.compositionHidden }

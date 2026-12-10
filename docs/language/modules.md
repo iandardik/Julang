@@ -48,7 +48,7 @@ Details: [Getting started](../getting-started.md), [Tooling](../tooling.md).
 |------|---------|--------|
 | Your modules | `server.ServerLogic` | Next to the entry file or on `-L` / `JULAY_PATH` |
 | Apis | `node.rpc_out.RpcOut` | Composition units: resident `proc:` + `calls:` procfuns; see [Composition and actions](composition-and-actions.md#apis) |
-| Funlib / builtins | `julay.funlib.length`, `serveHttp`, `setTimer`, … | Functions and effect builtins; require import |
+| Funlib / builtins | `julay.funlib.length`, `serveHttp`, `delayMillis`, … | Functions and effect builtins; require import |
 
 ## See also
 

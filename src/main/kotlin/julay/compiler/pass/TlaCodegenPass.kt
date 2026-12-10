@@ -1297,7 +1297,7 @@ internal data class TlaAction(
     val indexParamCount: Int = 0,
     /**
      * Formerly gated inclusion in `Fairness`; fairness is now all of `Next`.
-     * Still recorded for diagnostics (sync / internal / timer / handler reply).
+     * Still recorded for diagnostics (sync / internal / handler reply).
      */
     val systemControlled: Boolean = false,
     /** Snowcat types for [params] (same order); empty when untyped. */
@@ -1319,14 +1319,13 @@ internal data class TlaActionOffer(
 
 /**
  * Transition-type label for TLA section comments, matching analyze/`ListActions` wording:
- * `constructor` / `transition`, optionally prefixed with `timer` / `internal`.
+ * `constructor` / `transition`, with the declared modifier when present.
  * Uses [TlaActionOffer.decl] modifier (not [TlaActionOffer.role]), since constructors are stored as
  * Internal on the offer for codegen grouping while their decl modifier remains Default.
  */
 internal fun tlaTransitionTypeLabel(offer: TlaActionOffer): String {
     val kindStr = if (offer.isConstructor) "constructor" else "transition"
     return when {
-        offer.decl.isTimer || offer.decl.modifier == TSAction.SyncRole.Timer -> "timer $kindStr"
         offer.decl.modifier == TSAction.SyncRole.Internal -> "internal $kindStr"
         offer.decl.modifier == TSAction.SyncRole.Service -> "service $kindStr"
         offer.decl.modifier == TSAction.SyncRole.Client -> "client $kindStr"
@@ -1334,25 +1333,13 @@ internal fun tlaTransitionTypeLabel(offer: TlaActionOffer): String {
     }
 }
 
-/** Local (non-syncing) offer: `internal`, `timer`, or Timer role. */
+/** Local (non-syncing) offer. */
 private fun isLocalTlaOffer(offer: TlaActionOffer): Boolean =
-    !offer.isConstructor && (
-        offer.role == TSAction.SyncRole.Internal ||
-            offer.role == TSAction.SyncRole.Timer ||
-            offer.decl.isTimer
-        )
+    !offer.isConstructor && offer.role == TSAction.SyncRole.Internal
 
-/** Sync offer: Default / Service / Client (non-timer). */
+/** Sync offer: Default / Service / Client. */
 private fun isSyncableTlaOffer(offer: TlaActionOffer): Boolean =
-    !offer.isConstructor &&
-        !offer.decl.isTimer &&
-        offer.role != TSAction.SyncRole.Internal &&
-        offer.role != TSAction.SyncRole.Timer &&
-        (
-            offer.role == TSAction.SyncRole.Default ||
-                offer.role == TSAction.SyncRole.Service ||
-                offer.role == TSAction.SyncRole.Client
-            )
+    !offer.isConstructor && offer.role != TSAction.SyncRole.Internal
 
 private fun offerIsStatic(offer: TlaActionOffer, pclasses: Map<String, ProcClassNode>): Boolean =
     pclasses[offer.leaf.name]?.isStatic == true
@@ -2929,8 +2916,6 @@ private fun emitConjoined(
     TlaSkipConjuncts.clear()
     val systemControlled = offers.size >= 2 || offers.any { o ->
         o.decl.modifier == TSAction.SyncRole.Internal ||
-            o.decl.modifier == TSAction.SyncRole.Timer ||
-            o.decl.isTimer ||
             (o.leaf.name to o.decl.action.name) in handlerResponseActions
     }
     return TlaAction(

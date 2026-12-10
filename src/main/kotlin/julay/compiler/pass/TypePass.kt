@@ -2526,7 +2526,7 @@ private fun FunCallExprNode.typePassFunCall(
                     "Function \"${callName()}\" cannot be used in an expression because it returns no value",
                 ),
             )
-        if (typePassForbidEffects && (builtin.ioHavoc || builtin.transitionOnly || builtin.sessionPeerClassArg)) {
+        if (typePassForbidEffects && (builtin.ioHavoc || builtin.sessionPeerClassArg)) {
             return listOf(
                 OneLocCompileError(
                     programLocation(),

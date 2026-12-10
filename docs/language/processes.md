@@ -58,7 +58,7 @@ constructor initially(args : List<String>) {
 
 Compiled binaries pass command-line arguments into `args`. After `initially`, execution continues through user-defined actions. Only static procs declare `initially`. Dynamic procs are spawned when a parent (or static peer) syncs with one of their constructors; they terminate by taking a named `return` action.
 
-There are **no sessions**: sticky pairwise session affinity and session teardown builtins are gone. Use **`service` / `client`** for hub APIs that stay in the external alphabet, and **ordinary** (untagged) syncs for composition-private peer meetings under `||`. Keep `static proc`, `internal`, and `timer`.
+There are **no sessions**: sticky pairwise session affinity and session teardown builtins are gone. Use **`service` / `client`** for hub APIs that stay in the external alphabet, and **ordinary** (untagged) syncs for composition-private peer meetings under `||`.
 
 ## Transition anatomy
 
@@ -73,7 +73,7 @@ A **transition** body may include:
 | `error:` | Pre-state checks: at runtime, if a condition holds, throw; no transit / `after:`. In TLA+, each condition is negated and emitted as an enabling assumption (guard). |
 | `after:` | Calls after state updates (IO allowed; no assignments)—see [Before/after and IO](effects.md) |
 
-Modifiers: `service` (hub; stays external), `client` (syncs only with a service), `internal` (occurrence-local solo step), `timer` (local timer fire; see [Effects](effects.md)), or none (ordinary sync — composition-private when peers meet under `||`).
+Modifiers: `service` (hub; stays external), `client` (syncs only with a service), `internal` (occurrence-local solo step), or none (ordinary sync — composition-private when peers meet under `||`).
 
 **Constructors cannot have `guard:` or `before:`.** A constructor body may use action-level `let`, `transit:`, `error:`, and `after:`. Spawning is gated by peers’ transition guards, not by a guard on the constructor itself. Put setup IO in `after:` (after state is assigned) or in a following transition. Constructor action/transit `let` initializers and assignment RHSs must not reference any state variable (including self-updates); use args or earlier lets that do not read state — see [Effects](effects.md).
 

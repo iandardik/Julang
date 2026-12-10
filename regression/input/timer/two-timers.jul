@@ -1,24 +1,29 @@
-import julay.funlib.setTimer
-import julay.funlib.cancelTimer
+import julay.funlib.delayMillis
 import julay.funlib.println
 
-/*
- * Two independent drivers, each with its own timer table.
- * ClientA lets timeoutA fire; ClientB cancels timeoutB before it fires.
- */
+/* Two independent parents consume replies only from their own children. */
 
 static proc ClientA {
     var step : String
+    var armId : Int := 0
 
     constructor initially(args : List<String>) {
-        transit: step := "wait"
-        after:
-            setTimer("timeoutA", 50)
+        transit: step := "pending"
     }
 
-    timer transition timeoutA() {
+    transition testDelayAArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 50 & ticket = armId + 1
+        transit:
+            armId := ticket
+            step := "wait"
+    }
+
+    transition testDelayAElapsed(ticket : Int) {
         guard: step = "wait"
-        transit: step := "done"
+        transit:
+            if (step = "wait" & ticket = armId) {
+                step := "done"
+            }
     }
 
     internal transition printADone() {
@@ -31,32 +36,86 @@ static proc ClientA {
 
 static proc ClientB {
     var step : String
+    var armId : Int := 0
 
     constructor initially(args : List<String>) {
-        transit: step := "armed"
-        after:
-            setTimer("timeoutB", 5000)
+        transit: step := "pending"
     }
 
-    internal transition cancelB() {
-        guard: step = "armed"
-        transit: step := "done"
-        after:
-            cancelTimer("timeoutB")
+    transition testDelayBArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 10 & ticket = armId + 1
+        transit:
+            armId := ticket
+            step := "wait"
     }
 
-    timer transition timeoutB() {
-        guard: false
+    transition testDelayBElapsed(ticket : Int) {
+        guard: step = "wait"
+        transit:
+            if (step = "wait" & ticket = armId) {
+                step := "done"
+            }
     }
 
     internal transition printBDone() {
         guard: step = "done"
         transit: step := "idle"
         after:
-            println("B-cancelled")
+            println("B-timeout")
     }
 }
 
-proc TwoTimers := ClientA || ClientB
+
+proc DelayWorkerA {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor testDelayAArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition testDelayASleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return testDelayAElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
+    }
+}
+
+proc DelayWorkerB {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor testDelayBArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition testDelayBSleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return testDelayBElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
+    }
+}
+
+proc TwoTimers := (ClientA || DelayWorkerA) || (ClientB || DelayWorkerB)
 
 compile TwoTimers

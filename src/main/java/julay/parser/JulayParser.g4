@@ -17,7 +17,6 @@ qualified_name
 name_id
     : ID
     | INTERNAL
-    | TIMER
     | SERVICE
     | CLIENT
     | STATIC
@@ -238,7 +237,7 @@ constructor
     ;
 
 transition
-    : (INTERNAL | TIMER | SERVICE | CLIENT)? TRANSITION ID args (ALSO args)? LCURLY action_body* RCURLY
+    : (INTERNAL | SERVICE | CLIENT)? TRANSITION ID args (ALSO args)? LCURLY action_body* RCURLY
     ;
 
 return_action

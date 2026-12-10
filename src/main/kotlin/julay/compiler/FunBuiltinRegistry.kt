@@ -33,8 +33,6 @@ data class FunBuiltin(
      * Typing and codegen are handled specially in TypePass / FunCallExprNode.
      */
     val namedFunArg: Boolean = false,
-    /** May only appear on transitions (not constructors). */
-    val transitionOnly: Boolean = false,
     /** Transit RHS involving this call is havoc'd in TLA+. */
     val ioHavoc: Boolean = false,
 )
@@ -276,42 +274,6 @@ object FunBuiltinRegistry {
         z3Codegen = { _ -> throw RuntimeException("Function \"delayMillis\" cannot be used in guards") },
     )
 
-    private val setTimerBuiltin = FunBuiltin(
-        name = "setTimer",
-        arity = 2,
-        returnType = null,
-        checkArgs = { argTypes ->
-            when {
-                argTypes.size != 2 -> "Expected function \"setTimer\" to take 2 argument(s) but got ${argTypes.size}"
-                argTypes[0] !is StringType ->
-                    "Expected first argument of \"setTimer\" to have a String type but got ${argTypes[0]}"
-                argTypes[1] !is IntType ->
-                    "Expected second argument of \"setTimer\" to have an Int type but got ${argTypes[1]}"
-                else -> null
-            }
-        },
-        kotlinCodegen = { args -> "/* setTimer(${args[0]}, ${args[1]}) — Go runtime only */" },
-        z3Codegen = { _ -> throw RuntimeException("Function \"setTimer\" cannot be used in guards") },
-        // Allowed in constructor after: (arm timers before the run loop starts).
-    )
-
-    private val cancelTimerBuiltin = FunBuiltin(
-        name = "cancelTimer",
-        arity = 1,
-        returnType = null,
-        checkArgs = { argTypes ->
-            when {
-                argTypes.size != 1 -> "Expected function \"cancelTimer\" to take 1 argument(s) but got ${argTypes.size}"
-                argTypes[0] !is StringType ->
-                    "Expected argument of \"cancelTimer\" to have a String type but got ${argTypes[0]}"
-                else -> null
-            }
-        },
-        kotlinCodegen = { args -> "/* cancelTimer(${args[0]}) — Go runtime only */" },
-        z3Codegen = { _ -> throw RuntimeException("Function \"cancelTimer\" cannot be used in guards") },
-        transitionOnly = true,
-    )
-
     private val serveHttpBuiltin = FunBuiltin(
         name = "serveHttp",
         arity = 2,
@@ -459,8 +421,6 @@ object FunBuiltinRegistry {
         readlnBuiltin.name to readlnBuiltin,
         delaySecondsBuiltin.name to delaySecondsBuiltin,
         delayMillisBuiltin.name to delayMillisBuiltin,
-        setTimerBuiltin.name to setTimerBuiltin,
-        cancelTimerBuiltin.name to cancelTimerBuiltin,
         serveHttpBuiltin.name to serveHttpBuiltin,
         mapBuiltin.name to mapBuiltin,
         listOfBuiltin.name to listOfBuiltin,
@@ -474,9 +434,6 @@ object FunBuiltinRegistry {
         builtins.values.filter { it.namedFunArg }.map { it.name }.toSet()
 
     val all: Collection<FunBuiltin> get() = builtins.values
-
-    val transitionOnlyEffects: Set<String> =
-        builtins.values.filter { it.transitionOnly }.map { it.name }.toSet()
 
     val sessionPeerClassNameEffects: Set<String> =
         builtins.values.filter { it.sessionPeerClassArg }.map { it.name }.toSet()

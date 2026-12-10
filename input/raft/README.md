@@ -12,7 +12,9 @@ Three-node Raft: election, log replication, client append/get with leader redire
 | `sys.jul` | `compile RaftNode, RaftClient, SysSpec` |
 | `scripts/` | compile, start/stop, smoke, TLC, tier-0 bench |
 
-Style matches [`input/sharded_kv/`](../sharded_kv/): small procs, `serveHttp` / `setTimer`, PerfectNet bags, client alphabet as `unsynced`.
+Style matches [`input/sharded_kv/`](../sharded_kv/): small procs, `serveHttp`, delay-backed timeout children, PerfectNet bags, client alphabet as `unsynced`.
+
+The executable and `SysSpec` share the same timer helpers. TLC abstracts away the wall-clock delay and gives each helper two lifetime slots per node via `DynProc`. Every arm uses one slot, even if a reset or nudge invalidates it. Once both slots are used, TLC cannot explore further arms of that helper at that node. The executable can continue creating children.
 
 ## Quick start
 

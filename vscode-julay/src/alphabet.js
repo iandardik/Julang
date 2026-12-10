@@ -124,9 +124,6 @@ function offerRoleLabel(offer) {
   if (offer.isConstructor) {
     return "constructor";
   }
-  if (offer.isTimer || offer.modifier === "timer") {
-    return "timer";
-  }
   const mod = offer.modifier || "ordinary";
   if (mod === "service" || mod === "client" || mod === "internal" || mod === "ordinary") {
     return mod;

@@ -19,7 +19,7 @@ Each component keeps its own state. They interact only by **synchronizing on sha
 | **`service` transition** | Public action name (global hub API) | Service **stays** external after clients meet it |
 | **`client` transition** | Same public name as its service | Client **leaves** external when it syncs with the service |
 | **Ordinary (untagged)** | Scope-private when peers meet under `||` | Both sides become **composition-hidden** at that compose step |
-| **`internal` / `timer`** | Occurrence-local | Never in the external alphabet |
+| **`internal`** | Occurrence-local | Never in the external alphabet |
 
 So `||` both **lists the members** of the system and **scopes ordinary syncs**: matching untagged offers under a compose step get a private channel key and disappear from the external alphabet. Nested assemblies do not cross-sync on the same ordinary name unless that name remains external (for example a still-unmatched ordinary, or a `service` hub).
 
@@ -107,7 +107,7 @@ Important consequences of Julay’s philosophy:
 
 ## Action shapes
 
-For ordinary (non-`service`/`client`, non-`internal`, non-`timer`) multi-class offers that remain external, every offer of a given name must form one of these shapes:
+For ordinary (non-`service`/`client`, non-`internal`) multi-class offers that remain external, every offer of a given name must form one of these shapes:
 
 | Shape | Who offers | Role |
 |-------|------------|------|
@@ -187,7 +187,6 @@ Membership in a guard can **bind** an argument by choosing uniformly from a set 
 | `service` | Hub API; stays external; public action-name channel |
 | `client` | Syncs only with a matching `service` |
 | `internal` | Occurrence-local solo step (no cross-class pairing) |
-| `timer` | Occurrence-local timer fire; arm with `setTimer` / `cancelTimer` — see [Effects](effects.md) |
 
 Examples:
 
@@ -196,7 +195,6 @@ service transition increment() { ... }      // static hub API
 client transition increment() { ... }       // handler / printer caller
 transition peerHandoff(x : Int) { ... }     // ordinary; scoped when || meets
 internal transition println(msg : String) { ... }
-timer transition timeout() { ... }
 ```
 
 ## Offering the same action
@@ -207,7 +205,7 @@ Leave **ordinary** (untagged) syncs for two-static peers or composition-private 
 
 ## Fairness
 
-Generated TLA+ specs use `Fairness == SF_vars(Next)`: if any `Next` arm is enabled infinitely often, a non-stuttering step must occur infinitely often. That covers internals, timers, returns, synchronizations, and unsynchronized / environment arms, so a done dynamic proc cannot stutter forever while its return stays enabled.
+Generated TLA+ specs use `Fairness == SF_vars(Next)`: if any `Next` arm is enabled infinitely often, a non-stuttering step must occur infinitely often. That covers internals, returns, synchronizations, and unsynchronized / environment arms, so a done dynamic proc cannot stutter forever while its return stays enabled.
 
 Dynamic slots are **one-shot** in TLA (`retired` after return; see [Children — TLA](children.md#tla)): open-env schedules that starve a live worker by forever reconstructing another class on the same `DynProc` id are not in the model. Compound `SF_vars(Next)` remains.
 

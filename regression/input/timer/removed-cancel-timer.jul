@@ -1,0 +1,7 @@
+import julay.funlib.cancelTimer
+
+static proc Driver {
+    constructor initially(args : List<String>) {}
+}
+
+compile Driver

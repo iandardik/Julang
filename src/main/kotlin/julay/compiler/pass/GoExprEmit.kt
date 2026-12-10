@@ -552,11 +552,6 @@ fun goBuiltinCall(
     "portFromUrl" ->
         "func() int { __u := ${argStrs[0]}; __h := __u; if i := strings.Index(__u, \"://\"); i >= 0 { __h = __u[i+3:] }; " +
             "__p := __h[strings.LastIndex(__h, \":\")+1:]; __v, __err := strconv.Atoi(__p); if __err != nil { panic(__err) }; return __v }()"
-    "setTimer" -> {
-        // setTimer(name, ms) — name is timer transition name (string)
-        "${ctx.procRecv}.timers.SetTimer(${argStrs[0]}, int64(${argStrs[1]}))"
-    }
-    "cancelTimer" -> "${ctx.procRecv}.timers.CancelTimer(${argStrs[0]})"
     "serveHttp" -> {
         // serveHttp(port, A.snd ~> A.rcv): per request spawn A via snd(req); A's rcv writes the response.
         val h = argExprs.getOrNull(1) as? HandlerRefExprNode

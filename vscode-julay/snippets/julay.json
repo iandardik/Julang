@@ -130,17 +130,6 @@
     ],
     "description": "Source-internal transition"
   },
-  "timer transition": {
-    "prefix": "timer",
-    "body": [
-      "timer transition ${1:name}() {",
-      "\tguard: ${2:true}",
-      "\ttransit:",
-      "\t\t$0",
-      "}"
-    ],
-    "description": "Timer transition (arm with setTimer)"
-  },
   "spec": {
     "prefix": "spec",
     "body": [

@@ -2,7 +2,7 @@
 
 Julay ships **builtins** and **funlib** helpers under `julay.funlib`. Import what you need; search order is described in [Modules](modules.md).
 
-There is **no** `julay.proclib`. Former library procs `HttpServer` and `Timer` are replaced by builtins (`serveHttp`, `setTimer` / `cancelTimer` + `timer transition`). See [Side effects](effects.md).
+There is **no** `julay.proclib`. Use `serveHttp` for HTTP serving and [delay-backed child procs](effects.md#delay-backed-timers) for timers.
 
 ## HTTP
 
@@ -49,17 +49,6 @@ let resp : HttpClientResponse := httpRequest(HttpClientRequest {
 
 Builtin object types: `HttpClientRequest` / `HttpClientResponse`.
 
-## Timers
-
-| API | Role |
-|-----|------|
-| `import julay.funlib.setTimer` | `setTimer(name, ms)` — arm timer; `name` matches a `timer transition` |
-| `import julay.funlib.cancelTimer` | `cancelTimer(name)` — cancel; **transition-only** |
-
-Declare `timer transition name() { … }` on the same proc. Example: [`regression/input/timer/timer-smoke.jul`](../../regression/input/timer/timer-smoke.jul).
-
-These HTTP/timer pieces are the backbone of the [echo](../examples/echo-server.md), [inc](../examples/inc-server.md), [list](../examples/list-server.md), and [rpc](../examples/rpc-server.md) server examples (servers use `serveHttp`; no Timer proclib in those demos).
-
 ## Funlib
 
 Import as `julay.funlib.<name>`. Bare names are not available without an import.
@@ -67,8 +56,6 @@ Import as `julay.funlib.<name>`. Bare names are not available without an import.
 | Function / procfun | Role | Effects / IO? | OK in guards? |
 |----------|------|---------------|----------------|
 | `serveHttp` | Start HTTP server with procfun handler | **Yes** (network) | **No** |
-| `setTimer` | Arm named timer | **Yes** | **No** |
-| `cancelTimer` | Cancel named timer (transition-only) | **Yes** | **No** |
 | `httpRequest` | Blocking HTTP client procfun | **Yes** (network; one connection per call) | **No** |
 | `listOf` | List constructor (`listOf(a, b)` / typed `listOf()` / `listOf<T>()`) | No | Yes |
 | `setOf` | Set constructor (`setOf(a, b)` / typed `setOf()` / `setOf<T>()`) | No | Yes |

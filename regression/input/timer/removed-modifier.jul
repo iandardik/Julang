@@ -1,0 +1,6 @@
+static proc Driver {
+    constructor initially(args : List<String>) {}
+    timer transition expired() {}
+}
+
+compile Driver

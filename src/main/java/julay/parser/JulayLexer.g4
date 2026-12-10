@@ -63,7 +63,6 @@ CONST : 'const' ;
 CONSTRUCTOR : 'constructor' ;
 TRANSITION : 'transition' ;
 INTERNAL : 'internal' ;
-TIMER : 'timer' ;
 SERVICE : 'service' ;
 CLIENT : 'client' ;
 GUARD : 'guard' ;

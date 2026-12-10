@@ -238,8 +238,6 @@ private fun julay.compiler.pass.AlphabetOffer.modifierLabel(kind: OfferKind): St
         OfferKind.Transition -> "transition"
     }
     return when {
-        isTimer -> "timer $kindStr"
-        modifier == TSAction.SyncRole.Timer -> "timer $kindStr"
         modifier == TSAction.SyncRole.Service -> "service $kindStr"
         modifier == TSAction.SyncRole.Client -> "client $kindStr"
         modifier == TSAction.SyncRole.Internal || sourceInternal -> "internal $kindStr"

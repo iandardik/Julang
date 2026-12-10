@@ -12,7 +12,7 @@ Each page points at the real `.jul` sources. Build `julayc` first ([Getting star
 
 ## Case studies
 
-- [Bugs found with Julay](bugs-found-with-julay.md) — historical Timer / session bugs caught by specs + TLC (proclib Timer since replaced by builtins)
+- [Bugs found with Julay](bugs-found-with-julay.md) — historical Timer / session bugs caught by specs + TLC (from the former Timer proclib)
 
 ## Larger system
 

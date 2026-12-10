@@ -1,0 +1,7 @@
+import julay.funlib.setTimer
+
+static proc Driver {
+    constructor initially(args : List<String>) {}
+}
+
+compile Driver

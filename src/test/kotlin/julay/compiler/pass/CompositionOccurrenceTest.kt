@@ -16,11 +16,9 @@ class CompositionOccurrenceTest {
         action: String,
         internal: Boolean = false,
         static: Boolean = false,
-        timer: Boolean = false,
     ): AlphabetOffer {
         val mod = when {
             internal -> TSAction.SyncRole.Internal
-            timer -> TSAction.SyncRole.Timer
             else -> TSAction.SyncRole.Default
         }
         return AlphabetOffer(
@@ -30,7 +28,6 @@ class CompositionOccurrenceTest {
             name = action,
             args = emptyList(),
             modifier = mod,
-            isTimer = timer,
             isConstructor = false,
             loc = loc,
             channelKey = if (internal) "$pclass#internal#$action" else action,

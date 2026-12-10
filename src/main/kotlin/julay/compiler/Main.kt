@@ -32,7 +32,6 @@ class Julayc : CliktCommand(name = "julayc") {
           JULAY_PATH  Colon-separated list of directories searched for imported .jul modules
                       (after the entry file's directory, any -L paths, and the embedded stdlib).
 
-        Timers use builtin `timer transition` plus setTimer / cancelTimer.
         HTTP uses Go runtime builtins (serveHttp / DoHttpRequest) with builtin
         HttpServerRequest/Response and HttpClientRequest/Response obj types.
         Outbound HTTP uses the julay.funlib.httpRequest procfun.

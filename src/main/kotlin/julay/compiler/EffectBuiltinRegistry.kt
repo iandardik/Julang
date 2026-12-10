@@ -9,7 +9,6 @@ import julay.program.type.Type
  * [FunBuiltinRegistry] under julay.funlib.
  */
 object EffectBuiltinRegistry {
-    val transitionOnlyEffects: Set<String> get() = FunBuiltinRegistry.transitionOnlyEffects
     val sessionPeerClassNameEffects: Set<String> get() = FunBuiltinRegistry.sessionPeerClassNameEffects
     val ioHavocEffects: Set<String> get() = FunBuiltinRegistry.ioHavocEffects
 

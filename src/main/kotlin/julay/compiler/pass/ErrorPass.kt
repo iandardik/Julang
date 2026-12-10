@@ -115,22 +115,17 @@ private fun RootNode.actionConsistencyErrors(
         )
     }
 
-    // Local (`internal` / `timer`) names must not also appear as ordinary offers.
+    // Local (`internal`) names must not also appear as ordinary offers.
     val localMixErrors = alphabetResult.allOffers.groupBy { it.name }.entries.flatMap { (name, named) ->
-        val locals = named.filter { it.sourceInternal || it.isTimer }
-        val others = named.filter { !it.sourceInternal && !it.isTimer }
+        val locals = named.filter { it.sourceInternal }
+        val others = named.filter { !it.sourceInternal }
         if (locals.isEmpty() || others.isEmpty()) {
             emptyList()
         } else {
-            val tag = when {
-                locals.any { it.sourceInternal } && locals.any { it.isTimer } -> "internal/timer"
-                locals.any { it.sourceInternal } -> "internal"
-                else -> "timer"
-            }
             listOf(
                 OneLocCompileError(
                     locals[0].loc,
-                    "Expected action \"$name\" not to mix $tag with other transition tags",
+                    "Expected action \"$name\" not to mix internal with other transition tags",
                 ),
             )
         }
@@ -141,8 +136,8 @@ private fun RootNode.actionConsistencyErrors(
         if (name == "initially") {
             return@flatMap initiallyConsistencyErrors(namedOffers)
         }
-        // Local (internal/timer): each occurrence has its own channel; no cross-proc check.
-        if (namedOffers.all { it.sourceInternal || it.decl.isTimer }) {
+        // Local (internal): each occurrence has its own channel; no cross-proc check.
+        if (namedOffers.all { it.sourceInternal }) {
             return@flatMap emptyList()
         }
         val decls = namedOffers.map { it.decl }
@@ -867,18 +862,8 @@ private fun ConstructorNode.errorPassConstructor(procs: Set<String>, librariesIn
             ),
         )
     }
-    val transitionOnlyEffectErrors = body().flatMap { it.befores() + it.afters() }.flatMap { stmt ->
-        val name = stmt.callName()
-        assertOrCompileError(
-            name !in EffectBuiltinRegistry.transitionOnlyEffects,
-            OneLocCompileError(
-                stmt.programLocation(),
-                "Effect \"$name\" can only be used in a transition, not a constructor",
-            ),
-        )
-    }
     return children.flatMap { it.errorPass(procs, librariesInUse) } + assignmentErrors +
-        initiallySignatureErrors + transitionOnlyEffectErrors
+        initiallySignatureErrors
 }
 
 private fun TransitionNode.errorPassTransition(procs: Set<String>, librariesInUse: Set<String>): List<CompileError> {

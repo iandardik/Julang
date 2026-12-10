@@ -59,11 +59,11 @@ Common options (see `--help` for the full list):
 |--------|------|
 | `-s` / `--scope NAME` | Restrict to a proc or spec (repeatable) |
 | `--tree` | Composition tree (default-oriented view) |
-| `--actions` / `--actions-detail` | List actions (optionally with modifiers: ordinary / `internal` / `timer`) |
+| `--actions` / `--actions-detail` | List actions (optionally with modifiers: ordinary / `internal`) |
 | `--procs` / `--procs-detail` | List procs |
 | `--intersect` / `--mutual` | How multiple scopes combine for action views |
-| `--include-internal` | Include `internal` / `timer` and synced peer groups |
-| `--json` | Emit machine-readable alphabet JSON for the scope: `compositionGraph`, `external`, `sourceInternal`, and sync groups. Sync groups may include a **`role`** of `"hub"` or `"static/static"` (plus constructor / timer / ordinary). Used by the VS Code extension; suppresses human-readable views |
+| `--include-internal` | Include `internal` and synced peer groups |
+| `--json` | Emit machine-readable alphabet JSON for the scope: `compositionGraph`, `external`, `sourceInternal`, and sync groups. Sync groups may include a **`role`** of `"hub"` or `"static/static"` (plus constructor / ordinary). Used by the VS Code extension; suppresses human-readable views |
 | `-L` | Module search path (same as compile) |
 
 Compile-time **sender/receiver** direction (forward vs reply args) is deduced for codegen; analyze JSON currently surfaces sync **roles** (`hub` / `static/static`) rather than per-arg ownership. See [Composition and actions](language/composition-and-actions.md#sender--receiver-deduction).

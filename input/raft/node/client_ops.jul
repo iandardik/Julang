@@ -1,12 +1,12 @@
 import julay.funlib.setOf
-import julay.funlib.setTimer
+import julay.funlib.delayMillis
 import node.lib.Node
 import node.lib.Value
 import node.lib.emptyNode
 import node.lib.AppendResult
 import node.lib.GetResult
 
-export proc ClientOps := Append || Get
+export proc ClientOps := (Append || AppendPollDelay) || Get
 
 /*
  * Append: leader logs the entry, nudges replication, then waits until
@@ -14,6 +14,7 @@ export proc ClientOps := Append || Get
  */
 proc Append {
     const value : Value
+    var armId : Int := 0
     var step : String
     var leader : Node
     var idx : Int
@@ -44,15 +45,21 @@ proc Append {
     client transition nudgeHeartbeat() {
         guard: step = "nudge"
         transit:
-            step := "waitCommit"
-        after:
-            setTimer("appendCommitPoll", 2)
+            step := "pending"
     }
 
-    timer transition appendCommitPoll() {
-        guard: step = "waitCommit"
+    transition appendPollDelayArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 2 & ticket = armId + 1
         transit:
-            step := "poll"
+            armId := ticket
+            step := "waitCommit"
+    }
+
+    transition appendPollDelayElapsed(ticket : Int) {
+        transit:
+            if (step = "waitCommit" & ticket = armId) {
+                step := "poll"
+            }
     }
 
     client transition isCommitted(idx : Int, committed : Boolean) {
@@ -66,9 +73,7 @@ proc Append {
     internal transition rearmCommitPoll() {
         guard: step = "armWait"
         transit:
-            step := "waitCommit"
-        after:
-            setTimer("appendCommitPoll", 2)
+            step := "pending"
     }
 
     client transition getKnownLeader(leader : Node) {
@@ -90,6 +95,31 @@ proc Append {
                     AppendResult { kind := "noLeader", leaderUrl := "", index := 0 }
                 }
             }
+    }
+}
+
+proc AppendPollDelay {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor appendPollDelayArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition appendPollDelaySleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return appendPollDelayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
     }
 }
 

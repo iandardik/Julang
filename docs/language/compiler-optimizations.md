@@ -6,7 +6,7 @@ Executable programs target **Go**: the compiler emits Go sources, runs `go build
 
 For each ordinary or `service`/`client` sync group, `julayc` runs **compile-time direction analysis** (guard/body binding) to decide sender vs receiver, which args travel on the forward message, and which are **reply args** (data the sender’s body reads after rendezvous). Residual filters on reply args (post-reply abort) and residual filters on forward args at the receiver are illegal. Details: [Composition and actions — Sender / receiver deduction](composition-and-actions.md#sender--receiver-deduction).
 
-`internal` and `timer` actions stay occurrence-local and do not use directed sync channels.
+`internal` actions stay occurrence-local and do not use directed sync channels.
 
 ## Retired JAR sync opts
 

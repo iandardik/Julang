@@ -166,7 +166,6 @@ private fun syncGroupJson(channelKey: String, offers: List<AlphabetOffer>): Stri
     val roleLabel = when {
         sample == null -> "ordinary"
         sample.isConstructor -> "constructor"
-        sample.isTimer -> "timer"
         hasService && hasClient -> "service/client"
         staticCount == 1 && classCount >= 2 -> "hub"
         staticCount == 2 && classCount == 2 -> "static/static"
@@ -178,7 +177,6 @@ private fun syncGroupJson(channelKey: String, offers: List<AlphabetOffer>): Stri
         append("  \"channelKey\": ").append(jsonString(channelKey)).append(",\n")
         if (sample != null) {
             append("  \"args\": ").append(argsJson(sample)).append(",\n")
-            append("  \"isTimer\": ").append(sample.isTimer).append(",\n")
             append("  \"isConstructor\": ").append(sample.isConstructor).append(",\n")
             append("  \"role\": ").append(jsonString(roleLabel)).append(",\n")
         }
@@ -223,7 +221,6 @@ private fun offerJson(offer: AlphabetOffer): String = buildString {
     append("  \"name\": ").append(jsonString(offer.name)).append(",\n")
     append("  \"args\": ").append(argsJson(offer)).append(",\n")
     append("  \"modifier\": ").append(jsonString(modifierLabel(offer))).append(",\n")
-    append("  \"isTimer\": ").append(offer.isTimer).append(",\n")
     append("  \"isConstructor\": ").append(offer.isConstructor).append(",\n")
     append("  \"pclassKey\": ").append(jsonString(offer.pclassKey)).append(",\n")
     append("  \"occurrenceId\": ").append(jsonString(offer.occurrenceId)).append(",\n")
@@ -242,7 +239,6 @@ private fun argsJson(offer: AlphabetOffer): String {
 }
 
 private fun modifierLabel(offer: AlphabetOffer): String = when {
-    offer.isTimer || offer.modifier == TSAction.SyncRole.Timer -> "timer"
     offer.modifier == TSAction.SyncRole.Service -> "service"
     offer.modifier == TSAction.SyncRole.Client -> "client"
     offer.modifier == TSAction.SyncRole.Internal || offer.sourceInternal -> "internal"

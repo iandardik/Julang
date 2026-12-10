@@ -10,7 +10,7 @@ const {
 const KEYWORDS = new Set([
   "if", "else", "let", "when", "in", "all", "exists",
   "import", "export", "obj", "sort", "proc", "api", "calls", "procfun", "compile", "spec", "invariant",
-  "var", "const", "constructor", "transition", "service", "client", "internal", "static", "timer",
+  "var", "const", "constructor", "transition", "service", "client", "internal", "static",
   "guard", "transit", "error", "before", "after", "return", "fun",
   "also", "with", "this", "global",
   "true", "false",

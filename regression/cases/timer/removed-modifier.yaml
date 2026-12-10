@@ -1,0 +1,4 @@
+source: regression/input/timer/removed-modifier.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - "Syntax error: extraneous input 'timer'"

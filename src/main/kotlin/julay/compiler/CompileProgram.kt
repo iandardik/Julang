@@ -16,7 +16,6 @@ private val GORUNTIME_FILES = listOf(
     "collections.go",
     "runtime.go",
     "http.go",
-    "timer.go",
 )
 
 /**

@@ -2,18 +2,16 @@
 
 In Julay, side effects are not ambient language primitives. They come from:
 
-1. **Builtins** for HTTP serving and timers — `serveHttp`, `setTimer`, `cancelTimer` (import as `julay.funlib.<name>`).
+1. **Builtins** for HTTP serving and delays — `serveHttp`, `delayMillis`, `delaySeconds` (import as `julay.funlib.<name>`).
 2. **Library functions** that perform effects — for example `println()`, `readln()`, `exitProgram(code)`, and outbound HTTP via `doHttpRequest` (or the stdlib `proc HttpRequest` nested as `Parent || HttpRequest`). Call funlib from action bodies (`before:` / `after:` for void effects; `transit:` RHS for value-returning IO).
 
-Which functions are effectful is listed in [Standard library](standard-library.md). There is no `julay.proclib`; former `HttpServer` / `Timer` library procs are replaced by the builtins below.
+Which functions are effectful is listed in [Standard library](standard-library.md).
 
-## Builtins: HTTP and timers
+## HTTP serving
 
 | Builtin | Role | Notes |
 |---------|------|--------|
 | `serveHttp(port, Class.ctor ~> Class.action)` | Start an HTTP server; constructs `Class` per request via `ctor`, takes the response when `action` fires | Typically in a static starter’s `after:` — see [Parent/child inference](children.md#http-handlers) |
-| `setTimer(name, ms)` | Arm a named timer; `name` must match a `timer transition` | Allowed in constructor `after:` |
-| `cancelTimer(name)` | Cancel a named timer | **Transition-only** (`before:` / `after:`) |
 
 ```jul
 import julay.funlib.serveHttp
@@ -26,24 +24,60 @@ static proc ServerStarter {
 }
 ```
 
-```jul
-import julay.funlib.setTimer
+## Delay-backed timers
 
-static proc Driver {
-    constructor initially(args : List<String>) {
-        transit: step := "wait"
-        after:
-            setTimer("timeout", 50)
+Replace `timer transition`, `setTimer`, and `cancelTimer` with a child proc and ordinary actions. Compose the parent and helper as `proc System := Driver || DelayWorker`. The parent starts the child by synchronizing with its constructor and receives completion through the child's `return` action.
+
+```jul
+import julay.funlib.delayMillis
+
+proc DelayWorker {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor startDelay(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
     }
 
-    timer transition timeout() {
-        guard: step = "wait"
-        transit: step := "done"
+    internal transition sleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return delayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
     }
 }
 ```
 
-`timer transition` offers are occurrence-local. When the timer fires, the run loop selects that transition (subject to its guard).
+The parent can use these actions with `step` initially set to `"pending"` and `armId` initially set to `0`.
+
+```jul
+transition startDelay(ms : Int, ticket : Int) {
+    guard: step = "pending" & ms = 50 & ticket = armId + 1
+    transit:
+        armId := ticket
+        step := "wait"
+}
+
+transition delayElapsed(ticket : Int) {
+    transit:
+        if (step = "wait" & ticket = armId) {
+            step := "expired"
+        }
+}
+```
+
+To reset, set `step` to `"pending"` so the next arm gets a fresh ID. To cancel without rearming, set it to `"idle"`. A sleeping child still runs to completion. Keep the parent's reply action available so stale children can return and exit, and use the state and ID check to discard their replies. See the [reset regression](../../regression/input/timer/timer-cancel-restart.jul) for a runnable example.
+
+TLC abstracts away the sleep duration. Each child arm uses a dynamic proc lifetime slot, including arms invalidated by reset or cancellation.
 
 Session teardown builtins (`exitSession`, `killSessionPeer`) are **removed**.
 

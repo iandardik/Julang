@@ -131,7 +131,7 @@ private fun deduceChannelGroup(
 
     val actionName = offers.first().name
     val channelKey = offers.first().channelKey
-    // Locals: internal/timer, or a constructor-only channel, or a single participant class.
+    // Locals: internal, or a constructor-only channel, or a single participant class.
     val localLike = offers.all { it.isLocal || it.isConstructor } ||
         participants.map { it.className }.toSet().size == 1
 

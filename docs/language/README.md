@@ -54,7 +54,7 @@ How-to: [Getting started](../getting-started.md). Specs: [Specifications](specif
 5. [Types and expressions](types-and-expressions.md)
 6. [Collections](collections.md) — `List` / `Map` / `Set`, methods, lambdas
 7. [Modules](modules.md) — `import` and search path
-8. [Side effects](effects.md) — `serveHttp` / timers / funlib; `before` / `after` / transit IO
+8. [Side effects](effects.md) — `serveHttp` / delay-backed child procs / funlib; `before` / `after` / transit IO
 9. [Standard library](standard-library.md) — builtins and funlib (including which have effects)
 10. [Creating libraries](creating-libraries.md) — authoring `.jul` libs
 11. [Specifications](specifications.md) — invariants, specs, TLC

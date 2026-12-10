@@ -878,7 +878,6 @@ class TransitionNode(
     private val args: ArgsNode,
     private val body: List<ActionBodyNode>,
     private val loc: ProgramLoc,
-    private val isTimer: Boolean = false,
     private val alsoArgs: ArgsNode? = null,
 ) : ProcClassDeclNode(listOfNotNull(args, alsoArgs) + body) {
     override fun programLocation() = loc
@@ -892,7 +891,6 @@ class TransitionNode(
                     name,
                     actionArgs,
                     isInternal = modifier == TSAction.SyncRole.Internal,
-                    isTimer = isTimer,
                 ),
                 guards,
                 body.flatMap { it.transits() },
@@ -911,12 +909,10 @@ class TransitionNode(
     internal fun alsoArgs(): ArgsNode? = alsoArgs
     internal fun actionArgs(): List<Variable> = args.actionArgs()
     internal fun modifier(): TSAction.SyncRole = modifier
-    internal fun isTimerTransition(): Boolean = isTimer
     internal fun withBody(newBody: List<ActionBodyNode>): TransitionNode =
-        TransitionNode(modifier, name, args, newBody, programLocation(), isTimer, alsoArgs)
+        TransitionNode(modifier, name, args, newBody, programLocation(), alsoArgs)
     override fun toString(): String {
         val modifierStr = when {
-            isTimer || modifier == TSAction.SyncRole.Timer -> "timer "
             modifier == TSAction.SyncRole.Internal -> "internal "
             modifier == TSAction.SyncRole.Service -> "service "
             modifier == TSAction.SyncRole.Client -> "client "

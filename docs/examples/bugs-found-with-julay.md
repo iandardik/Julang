@@ -4,7 +4,7 @@ Julay’s `spec` → TLA+ path is meant to catch real protocol bugs, not only to
 
 ## Timer: restart vs session-constructor rebind
 
-**Component (historical):** former `julay.proclib.Timer` (removed; timers are now builtins — [Standard library](../language/standard-library.md)).
+**Component (historical):** the former `julay.proclib.Timer` module. See [delay-backed timers](../language/effects.md#delay-backed-timers) for the current approach.
 
 ### Claim
 
@@ -73,5 +73,5 @@ After the fix, re-running TLC on `TimerSpec` finds no `SessionIntegrity` violati
 
 ### See also
 
-- Historical write-up: proclib `Timer` and session affinity have since been **removed**; timers are now `timer transition` + `setTimer` / `cancelTimer` ([Standard library](../language/standard-library.md), [Effects](../language/effects.md)).
+- Julay has since removed the `Timer` module and session affinity. Current programs use [delay-backed child procs](../language/effects.md#delay-backed-timers).
 - [Specifications](../language/specifications.md)

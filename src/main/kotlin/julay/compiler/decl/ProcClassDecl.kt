@@ -33,6 +33,5 @@ data class ActionDecl(
      */
     val actionLets: List<TransitUpdate.Let> = emptyList(),
 ) {
-    val isTimer: Boolean get() = action.isTimer
     val isReturn: Boolean get() = isReturnAction
 }

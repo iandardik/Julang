@@ -1,30 +1,36 @@
-import julay.funlib.setTimer
-import julay.funlib.cancelTimer
+import julay.funlib.delayMillis
 import node.lib.Node
 import node.lib.emptyNode
 import node.lib.AppendEntriesData
 import node.lib.Entry
 import julay.funlib.listOf
 
-export proc Replication := HeartbeatDriver || CommitWatch || AeFanout
+export proc Replication := (HeartbeatDriver || HeartbeatDelay) || (CommitWatch || CommitDelay) || AeFanout
 
 /*
  * Leader heartbeat / catch-up timer. Drives one AeFanout round while Leader.
  */
 static proc HeartbeatDriver {
     var step : String
+    var armId : Int := 0
 
     constructor initially(args : List<String>) {
         transit:
-            step := "wait"
-        after:
-            setTimer("heartbeatTick", 50)
+            step := "pending"
     }
 
-    timer transition heartbeatTick() {
-        guard: step = "wait"
+    transition heartbeatDelayArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 50 & ticket = armId + 1
         transit:
-            step := "check"
+            armId := ticket
+            step := "wait"
+    }
+
+    transition heartbeatDelayElapsed(ticket : Int) {
+        transit:
+            if (step = "wait" & ticket = armId) {
+                step := "check"
+            }
     }
 
     client transition isLeader(leader : Boolean) {
@@ -36,9 +42,7 @@ static proc HeartbeatDriver {
     internal transition armFollower() {
         guard: step = "arm"
         transit:
-            step := "wait"
-        after:
-            setTimer("heartbeatTick", 50)
+            step := "pending"
     }
 
     transition replicateRound() {
@@ -50,38 +54,40 @@ static proc HeartbeatDriver {
     client transition aeRoundDone() {
         guard: step = "waitRound"
         transit:
-            step := "wait"
-        after:
-            setTimer("heartbeatTick", 50)
+            step := "pending"
     }
 
-    /* Append path: wake idle heartbeat so the new entry is pushed promptly. */
+    /* Append path: invalidate the wait so the new entry is pushed promptly. */
     service transition nudgeHeartbeat() {
         guard: true
         transit:
-            if (step = "wait") {
+            if (step = "wait" | step = "pending") {
                 step := "check"
             }
-        after:
-            cancelTimer("heartbeatTick")
     }
-
 }
 
 static proc CommitWatch {
     var step : String
+    var armId : Int := 0
 
     constructor initially(args : List<String>) {
         transit:
-            step := "wait"
-        after:
-            setTimer("commitTick", 25)
+            step := "pending"
     }
 
-    timer transition commitTick() {
-        guard: step = "wait"
+    transition commitDelayArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 25 & ticket = armId + 1
         transit:
-            step := "check"
+            armId := ticket
+            step := "wait"
+    }
+
+    transition commitDelayElapsed(ticket : Int) {
+        transit:
+            if (step = "wait" & ticket = armId) {
+                step := "check"
+            }
     }
 
     client transition isLeader(leader : Boolean) {
@@ -93,17 +99,63 @@ static proc CommitWatch {
     client transition advanceCommitIndex() {
         guard: step = "try"
         transit:
-            step := "wait"
-        after:
-            setTimer("commitTick", 25)
+            step := "pending"
     }
 
     internal transition armFollower() {
         guard: step = "arm"
         transit:
-            step := "wait"
-        after:
-            setTimer("commitTick", 25)
+            step := "pending"
+    }
+}
+
+proc HeartbeatDelay {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor heartbeatDelayArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition heartbeatDelaySleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return heartbeatDelayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
+    }
+}
+
+proc CommitDelay {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor commitDelayArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition commitDelaySleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return commitDelayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
     }
 }
 

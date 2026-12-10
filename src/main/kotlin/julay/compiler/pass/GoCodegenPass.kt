@@ -171,7 +171,7 @@ fun goCodegenPass(
     )
 }
 
-private enum class CaseRole { Local, Timer, Sender, Receiver }
+private enum class CaseRole { Local, Sender, Receiver }
 
 /** A parent↔child channel: owned by each [parentClass] instance, shared with its [childClass] children. */
 private data class ParentChildChannel(val key: String, val parentClass: String, val childClass: String)
@@ -256,9 +256,6 @@ private fun emitProcClass(
     procClassByName: Map<String, ProcClassDecl>,
     linkage: GoLinkage,
 ): String {
-    val hasTimers = pc.transitions.any {
-        it.isTimer || it.modifier == TSAction.SyncRole.Timer
-    }
     val replyOwned = directions.filter {
         it.senderClass == pc.name && it.replyArgs.isNotEmpty()
     }.map { it.channelKey }.distinct()
@@ -267,9 +264,6 @@ private fun emitProcClass(
     sb.appendLine("type ${pc.name} struct {")
     for (v in pc.stateVars) {
         sb.appendLine("\t${v.name} ${v.type.toGoTypeString()}")
-    }
-    if (hasTimers) {
-        sb.appendLine("\ttimers *julay.ProcTimers")
     }
     for (key in replyOwned) {
         val safe = key.toGoSafeIdent()
@@ -288,19 +282,18 @@ private fun emitProcClass(
 
     // constructors
     for (ctor in pc.constructors) {
-        sb.append(emitConstructor(pc, ctor, hasTimers, replyOwned, linkage.ownedBy(pc.name).map { it.key }.distinct()))
+        sb.append(emitConstructor(pc, ctor, replyOwned, linkage.ownedBy(pc.name).map { it.key }.distinct()))
         sb.appendLine()
     }
 
     // run loop
-    sb.append(emitRunLoop(pc, directions, channelKeysByLeaf, dynamicCtorNames, procClassByName, hasTimers, linkage))
+    sb.append(emitRunLoop(pc, directions, channelKeysByLeaf, dynamicCtorNames, procClassByName, linkage))
     return sb.toString()
 }
 
 private fun emitConstructor(
     pc: ProcClassDecl,
     ctor: ActionDecl,
-    hasTimers: Boolean,
     replyOwned: List<String>,
     ownedChannels: List<String>,
 ): String {
@@ -314,9 +307,6 @@ private fun emitConstructor(
     val sb = StringBuilder()
     sb.appendLine("func new${pc.name}_${ctor.action.name.toGoSafeIdent()}($params) *${pc.name} {")
     sb.appendLine("\tp := &${pc.name}{")
-    if (hasTimers) {
-        sb.appendLine("\t\ttimers: julay.NewProcTimers(),")
-    }
     for (key in replyOwned) {
         val safe = key.toGoSafeIdent()
         sb.appendLine("\t\treply_$safe: make(chan reply_$safe, 1),")
@@ -378,7 +368,6 @@ private fun emitRunLoop(
     channelKeysByLeaf: Map<LeafActionId, String>,
     dynamicCtorNames: Map<String, List<String>>,
     procClassByName: Map<String, ProcClassDecl>,
-    @Suppress("UNUSED_PARAMETER") hasTimers: Boolean,
     linkage: GoLinkage,
 ): String {
     val stateVars = pc.stateVars.map { it.name }.toSet()
@@ -391,7 +380,6 @@ private fun emitRunLoop(
 
     val cases = mutableListOf<CaseEmit>()
     for (tr in runtimeTransitions) {
-        val isTimer = tr.isTimer || tr.modifier == TSAction.SyncRole.Timer
         val isInternal = tr.modifier == TSAction.SyncRole.Internal
         val offerKey = channelKeyForOffer(pc.name, tr.action.name, channelKeysByLeaf)
         val dirs = directions.filter { it.actionName == tr.action.name }
@@ -402,7 +390,7 @@ private fun emitRunLoop(
             it.receiverClass == pc.name && !it.isLocal && it.channelKey == offerKey
         } ?: dirs.firstOrNull { it.receiverClass == pc.name && !it.isLocal }
         val asLocal = dirs.firstOrNull { it.isLocal && it.senderClass == pc.name }
-            ?: if (isInternal || isTimer) {
+            ?: if (isInternal) {
                 ActionChannelDirection(
                     actionName = tr.action.name,
                     senderClass = pc.name,
@@ -415,7 +403,6 @@ private fun emitRunLoop(
             } else null
 
         when {
-            isTimer -> cases += CaseEmit(tr.action.name, tr, CaseRole.Timer, asLocal)
             isInternal || asLocal != null && asSender == null && asReceiver == null ->
                 cases += CaseEmit(tr.action.name, tr, CaseRole.Local, asLocal)
             asSender != null -> cases += CaseEmit(tr.action.name, tr, CaseRole.Sender, asSender)
@@ -431,10 +418,10 @@ private fun emitRunLoop(
         val decl = c.decl
         val baseCtx = GoEmitCtx(stateVars = stateVars).withGuard(true)
         when (c.role) {
-            CaseRole.Local, CaseRole.Timer -> {
+            CaseRole.Local -> {
                 val bound = computeBoundArgs(decl)
                 // Emit membership choices + residual guard
-                sb.append(emitEnablementLocals(safe, decl, bound, baseCtx, c.role == CaseRole.Timer))
+                sb.append(emitEnablementLocals(safe, decl, bound, baseCtx))
             }
             CaseRole.Sender -> {
                 val dir = c.dir!!
@@ -466,18 +453,6 @@ private fun emitRunLoop(
                 sb.append(
                     emitFireBody(
                         pc, decl, c.dir, CaseRole.Local, stateVars, argBindings,
-                        dynamicCtorNames, procClassByName, linkage,
-                        letBindings = letBindings,
-                    ),
-                )
-            }
-            CaseRole.Timer -> {
-                sb.appendLine("\t\tcase <-case_$safe:")
-                sb.appendLine("\t\t\tp.timers.ClearFired(\"${c.name.escapeGoStringLiteral()}\")")
-                val (argBindings, letBindings) = localCaseArgBindings(decl, safe, stateVars, sb)
-                sb.append(
-                    emitFireBody(
-                        pc, decl, c.dir, CaseRole.Timer, stateVars, argBindings,
                         dynamicCtorNames, procClassByName, linkage,
                         letBindings = letBindings,
                     ),
@@ -603,7 +578,6 @@ private fun emitEnablementLocals(
     decl: ActionDecl,
     bound: BoundArgAnalysis,
     ctx: GoEmitCtx,
-    isTimer: Boolean,
 ): String {
     val sb = StringBuilder()
     // Membership-bound args: choose or disable
@@ -613,21 +587,13 @@ private fun emitEnablementLocals(
     sb.appendLine("\t\tvar case_$safe <-chan struct{} = nil")
     if (memArgs.isEmpty() && eqArgs.isEmpty() && decl.action.args.isEmpty()) {
         val guard = residualGuardGo(decl, bound, ctx)
-        if (isTimer) {
-            // Wait on an armed timer even before it fires (FiredChan is non-nil while armed).
-            sb.appendLine("\t\tif ($guard) {")
-            sb.appendLine("\t\t\tcase_$safe = p.timers.FiredChan(\"${decl.action.name.escapeGoStringLiteral()}\")")
-            sb.appendLine("\t\t\tif case_$safe != nil { enabledAny = true }")
-            sb.appendLine("\t\t}")
-        } else {
-            sb.appendLine("\t\ten_$safe := ($guard)")
-            sb.appendLine("\t\tif en_$safe {")
-            sb.appendLine("\t\t\tenabledAny = true")
-            sb.appendLine("\t\t\t__ch_$safe := make(chan struct{}, 1)")
-            sb.appendLine("\t\t\t__ch_$safe <- struct{}{}")
-            sb.appendLine("\t\t\tcase_$safe = __ch_$safe")
-            sb.appendLine("\t\t}")
-        }
+        sb.appendLine("\t\ten_$safe := ($guard)")
+        sb.appendLine("\t\tif en_$safe {")
+        sb.appendLine("\t\t\tenabledAny = true")
+        sb.appendLine("\t\t\t__ch_$safe := make(chan struct{}, 1)")
+        sb.appendLine("\t\t\t__ch_$safe <- struct{}{}")
+        sb.appendLine("\t\t\tcase_$safe = __ch_$safe")
+        sb.appendLine("\t\t}")
         return sb.toString()
     }
 
@@ -675,30 +641,20 @@ private fun emitEnablementLocals(
         )
         // pred already checked residual that mentions arg; still need residual without mem
         sb.appendLine("\t\t\tif ($extraGuard) {")
-        if (isTimer) {
-            sb.appendLine("\t\t\t\tcase_$safe = p.timers.FiredChan(\"${decl.action.name.escapeGoStringLiteral()}\")")
-            sb.appendLine("\t\t\t\tif case_$safe != nil { enabledAny = true }")
-        } else {
-            sb.appendLine("\t\t\t\tenabledAny = true")
-            sb.appendLine("\t\t\t\t__ch_$safe := make(chan struct{}, 1)")
-            sb.appendLine("\t\t\t\t__ch_$safe <- struct{}{}")
-            sb.appendLine("\t\t\t\tcase_$safe = __ch_$safe")
-        }
+        sb.appendLine("\t\t\t\tenabledAny = true")
+        sb.appendLine("\t\t\t\t__ch_$safe := make(chan struct{}, 1)")
+        sb.appendLine("\t\t\t\t__ch_$safe <- struct{}{}")
+        sb.appendLine("\t\t\t\tcase_$safe = __ch_$safe")
         sb.appendLine("\t\t\t}")
         sb.appendLine("\t\t}")
     } else {
         // Multi membership or only equality: evaluate residual (without eager eq binds when unused)
         val guard = residualGuardGo(decl, bound, bindCtx)
         sb.appendLine("\t\tif ($guard) {")
-        if (isTimer) {
-            sb.appendLine("\t\t\tcase_$safe = p.timers.FiredChan(\"${decl.action.name.escapeGoStringLiteral()}\")")
-            sb.appendLine("\t\t\tif case_$safe != nil { enabledAny = true }")
-        } else {
-            sb.appendLine("\t\t\tenabledAny = true")
-            sb.appendLine("\t\t\t__ch_$safe := make(chan struct{}, 1)")
-            sb.appendLine("\t\t\t__ch_$safe <- struct{}{}")
-            sb.appendLine("\t\t\tcase_$safe = __ch_$safe")
-        }
+        sb.appendLine("\t\t\tenabledAny = true")
+        sb.appendLine("\t\t\t__ch_$safe := make(chan struct{}, 1)")
+        sb.appendLine("\t\t\t__ch_$safe <- struct{}{}")
+        sb.appendLine("\t\t\tcase_$safe = __ch_$safe")
         sb.appendLine("\t\t}")
     }
     return sb.toString()

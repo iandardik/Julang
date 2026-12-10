@@ -1,12 +1,11 @@
-import julay.funlib.setTimer
-import julay.funlib.cancelTimer
+import julay.funlib.delayMillis
 import julay.funlib.parseInt
 import julay.funlib.length
 import node.lib.Node
 import node.lib.emptyNode
 import node.lib.VoteRequestData
 
-export proc Election := ElectionDriver || BecomeLeaderWatch
+export proc Election := (ElectionDriver || ElectionDelay) || (BecomeLeaderWatch || LeaderWatchDelay)
 
 /*
  * Election timeout timer. On fire: bump term via RaftState, then spawn a vote round.
@@ -14,22 +13,30 @@ export proc Election := ElectionDriver || BecomeLeaderWatch
  */
 static proc ElectionDriver {
     var step : String
+    var armId : Int := 0
     var timeoutMs : Int
 
     constructor initially(args : List<String>) {
         transit:
-            step := "wait"
+            step := "pending"
             timeoutMs := 120 + parseInt(args[2]) * 80
         error:
             (length(args) ~= 2) -> "usage: RaftNode <config_file> <node_id>"
-        after:
-            setTimer("electionTick", timeoutMs)
     }
 
-    timer transition electionTick() {
-        guard: step = "wait"
+    transition electionDelayArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = timeoutMs & ticket = armId + 1
         transit:
-            step := "check"
+            armId := ticket
+            step := "wait"
+    }
+
+    /* An invalidated child can still return and retire its slot. */
+    transition electionDelayElapsed(ticket : Int) {
+        transit:
+            if (step = "wait" & ticket = armId) {
+                step := "check"
+            }
     }
 
     client transition getRole(role : String, term : Int) {
@@ -41,9 +48,7 @@ static proc ElectionDriver {
     internal transition armLeader() {
         guard: step = "arm"
         transit:
-            step := "wait"
-        after:
-            setTimer("electionTick", timeoutMs)
+            step := "pending"
     }
 
     client transition electionTimeout() {
@@ -61,36 +66,38 @@ static proc ElectionDriver {
     transition votesRoundDone() {
         guard: step = "waitRound"
         transit:
-            step := "wait"
-        after:
-            setTimer("electionTick", timeoutMs)
+            step := "pending"
     }
 
-    /* AE receipt resets the election timer (HandleRpc is the client). */
+    /* Going pending invalidates the current arm immediately and coalesces resets. */
     service transition gotHeartbeat() {
         guard: true
         transit:
-            step := "wait"
-        after:
-            cancelTimer("electionTick")
-            setTimer("electionTick", timeoutMs)
+            step := "pending"
     }
 }
 
 static proc BecomeLeaderWatch {
     var step : String
+    var armId : Int := 0
 
     constructor initially(args : List<String>) {
         transit:
-            step := "wait"
-        after:
-            setTimer("leaderWatchTick", 30)
+            step := "pending"
     }
 
-    timer transition leaderWatchTick() {
-        guard: step = "wait"
+    transition leaderWatchDelayArm(ms : Int, ticket : Int) {
+        guard: step = "pending" & ms = 30 & ticket = armId + 1
         transit:
-            step := "check"
+            armId := ticket
+            step := "wait"
+    }
+
+    transition leaderWatchDelayElapsed(ticket : Int) {
+        transit:
+            if (step = "wait" & ticket = armId) {
+                step := "check"
+            }
     }
 
     client transition getRole(role : String, term : Int) {
@@ -102,17 +109,63 @@ static proc BecomeLeaderWatch {
     client transition becomeLeader() {
         guard: step = "try"
         transit:
-            step := "wait"
-        after:
-            setTimer("leaderWatchTick", 30)
+            step := "pending"
     }
 
     internal transition armOther() {
         guard: step = "arm"
         transit:
-            step := "wait"
-        after:
-            setTimer("leaderWatchTick", 30)
+            step := "pending"
+    }
+}
+
+proc ElectionDelay {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor electionDelayArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition electionDelaySleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return electionDelayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
+    }
+}
+
+proc LeaderWatchDelay {
+    const duration : Int
+    const armedTicket : Int
+    var ready : Boolean
+
+    constructor leaderWatchDelayArm(ms : Int, ticket : Int) {
+        transit:
+            duration := ms
+            armedTicket := ticket
+            ready := false
+    }
+
+    internal transition leaderWatchDelaySleep() {
+        guard: ~ready
+        before:
+            delayMillis(duration)
+        transit:
+            ready := true
+    }
+
+    return leaderWatchDelayElapsed(ticket : Int) {
+        guard: ready & ticket = armedTicket
     }
 }
 

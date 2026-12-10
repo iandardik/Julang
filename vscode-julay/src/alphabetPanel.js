@@ -529,11 +529,9 @@ function renderSyncGroups(groups) {
       const role = g.role
         || (sample?.isConstructor
           ? "constructor"
-          : sample?.isTimer
-            ? "timer"
-            : mods.has("service") && mods.has("client")
-              ? "service/client"
-              : sample?.modifier || "ordinary");
+          : mods.has("service") && mods.has("client")
+            ? "service/client"
+            : sample?.modifier || "ordinary");
       const channelHint =
         g.channelKey && g.channelKey !== g.name
           ? ` <span class="hint">(scoped channel)</span>`
