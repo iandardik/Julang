@@ -644,7 +644,7 @@ private fun GuardNode.typePassGuard(symbolEnv: Map<String, Type>, registry: ObjC
     if (guardTypeErrors.isNotEmpty()) {
         return guardTypeErrors
     }
-    return emptyList()
+    return guardPurityErrors(guardExpr(), "guard")
 }
 
 private fun ErrorNode.typePassError(
@@ -659,11 +659,55 @@ private fun ErrorNode.typePassError(
         return childrenErrors
     }
     return errors().flatMap { arm ->
-        assertOrCompileError(
+        val boolErrors = assertOrCompileError(
             arm.condExpr().getType() is BoolType,
             OneLocCompileError(arm.programLocation(), "Expected error conditions to be Boolean-valued expressions"),
         )
+        if (boolErrors.isNotEmpty()) boolErrors
+        else guardPurityErrors(arm.condExpr(), "error condition")
     }
+}
+
+/** Reject IO (ioHavoc) and void builtins in ordinary action guards / error conditions. */
+private fun guardPurityErrors(expr: ExprNode, where: String): List<CompileError> {
+    val errors = mutableListOf<CompileError>()
+    fun walk(node: ASTNode) {
+        when (node) {
+            is FunCallExprNode -> {
+                node.resolvedBuiltinOrNull()?.let { builtin ->
+                    impureGuardBuiltinError(builtin, node.programLocation(), where)?.let { errors += it }
+                }
+                node.children.forEach(::walk)
+            }
+            is CallStmtNode -> {
+                node.resolvedBuiltinOrNull()?.let { builtin ->
+                    impureGuardBuiltinError(builtin, node.programLocation(), where)?.let { errors += it }
+                }
+                node.children.forEach(::walk)
+            }
+            else -> node.children.forEach(::walk)
+        }
+    }
+    walk(expr)
+    return errors
+}
+
+private fun impureGuardBuiltinError(
+    builtin: FunBuiltin,
+    loc: ProgramLoc,
+    where: String,
+): CompileError? = when {
+    builtin.ioHavoc ->
+        OneLocCompileError(
+            loc,
+            "Function \"${builtin.name}\" cannot be used in a $where (IO effect)",
+        )
+    builtin.returnType == null ->
+        OneLocCompileError(
+            loc,
+            "Function \"${builtin.name}\" cannot be used in a $where (void)",
+        )
+    else -> null
 }
 
 private fun TransitNode.typePassTransit(
@@ -1437,6 +1481,12 @@ private fun ObjClassLiteralExprNode.typePassObjClassLiteral(
     }
     if (duplicateFieldErrors.isNotEmpty() || fieldSetErrors.isNotEmpty()) {
         return classErrors + duplicateFieldErrors + fieldSetErrors
+    }
+
+    // Empty mapOf()/listOf()/setOf() need the field type before typing children.
+    resolvedType.fields.forEach { field ->
+        val expr = fieldAssignments.getValue(field.name)
+        applyExpectedCollectionType(expr, valueView(field.type))
     }
 
     val childErrors = children.flatMap { it.typePass(symbolEnv, registry, funEnv, typeParamEnv, funBuiltinEnv) }

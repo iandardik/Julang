@@ -121,7 +121,7 @@ class Julayc : CliktCommand(name = "julayc") {
         } catch (e: IllegalArgumentException) {
             throw UsageError(e.message ?: "Invalid --disable-tla-opt / --opt-tla")
         }
-        compileJulFile(
+        val ok = compileJulFile(
             file,
             keepBuild,
             libraryPaths,
@@ -132,6 +132,9 @@ class Julayc : CliktCommand(name = "julayc") {
             tlaOptConfig = tlaOptConfig,
             verbose = verbose,
         )
+        if (!ok) {
+            kotlin.system.exitProcess(1)
+        }
     }
 }
 

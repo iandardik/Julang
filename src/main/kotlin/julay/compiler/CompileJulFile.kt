@@ -24,6 +24,10 @@ import julay.compiler.pass.procPass
 import julay.compiler.pass.unboundOrdinaryActionErrors
 import java.nio.file.Path
 
+/**
+ * Compile [source]. Returns true on success, false after printing diagnostics.
+ * The CLI exits with status 1 when this returns false; unit tests may ignore the result.
+ */
 fun compileJulFile(
     source: Path,
     keepBuild: Boolean,
@@ -35,19 +39,19 @@ fun compileJulFile(
     @Suppress("UNUSED_PARAMETER") compilerOptConfig: CompilerOptConfig = CompilerOptConfig.ALL_ON,
     tlaOptConfig: TlaOptConfig = TlaOptConfig.ALL_ON,
     @Suppress("UNUSED_PARAMETER") verbose: Boolean = false,
-) {
+): Boolean {
     val checked = prepareCheckedCompilation(
         source,
         extraLibraryPaths,
         allowUnindexedSpec = allowUnindexedSpec,
         compileNames = compileNames,
         compileTlaNames = compileTlaNames,
-    ) ?: return
+    ) ?: return false
     val (unit, ast, procDecls, jarTargets, specTargets, tlaProcTargets, librariesInUse) = checked
 
     if (jarTargets.isEmpty() && specTargets.isEmpty() && tlaProcTargets.isEmpty()) {
         println("No procs or specs to compile.")
-        return
+        return true
     }
 
     for (program in jarTargets) {
@@ -61,7 +65,7 @@ fun compileJulFile(
                 procDecls = procDecls,
             )
         ) {
-            return
+            return false
         }
     }
 
@@ -97,7 +101,7 @@ fun compileJulFile(
             ?: leafSpecs[specDecl.name]?.let { syntheticLeafSpec(it) }
         if (specNode == null) {
             println("Internal error: missing SpecNode for \"${specDecl.name}\"")
-            return
+            return false
         }
         // Unmatched clients still allowed for TLA; unbound ordinary needs `unsynced` allowlist.
         if (!runTlaStructuralPass(
@@ -106,7 +110,7 @@ fun compileJulFile(
                 allowlistLoc = specNode.programLocation(),
             )
         ) {
-            return
+            return false
         }
         val invariantNames = unit.modules
             .flatMap { it.root.declNodes().filterIsInstance<julay.compiler.ast.InvariantNode>() }
@@ -126,7 +130,7 @@ fun compileJulFile(
         if (peerErrors.isNotEmpty()) {
             peerErrors.forEach { System.err.println(it) }
             System.err.println("Found errors while compiling \"${specDecl.name}\"; exiting.")
-            return
+            return false
         }
         compileSpecToTla(specNode, ast, unit, tlaOptConfig = tlaOptConfig)
     }
@@ -154,7 +158,7 @@ fun compileJulFile(
                 allowlistLoc = sideSpec.programLocation(),
             )
         ) {
-            return
+            return false
         }
         val invariantNames = unit.modules
             .flatMap { it.root.declNodes().filterIsInstance<julay.compiler.ast.InvariantNode>() }
@@ -174,18 +178,19 @@ fun compileJulFile(
         if (peerErrors.isNotEmpty()) {
             peerErrors.forEach { System.err.println(it) }
             System.err.println("Found errors while compiling \"$sideName\"; exiting.")
-            return
+            return false
         }
         compileSpecToTla(sideSpec, ast, unit, tlaOptConfig = tlaOptConfig, circularSide = pair)
     }
 
     for (proc in tlaProcTargets) {
         if (!runTlaStructuralPass(ast, proc, procDecls, librariesInUse)) {
-            return
+            return false
         }
         // Synthetic plain-system spec: equivalent to <true> P <true> (no assume, no guarantee).
         compileSpecToTla(syntheticProcSpec(proc.name), ast, unit, tlaOptConfig = tlaOptConfig)
     }
+    return true
 }
 
 /**

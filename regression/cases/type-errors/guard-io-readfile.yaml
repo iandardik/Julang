@@ -1,0 +1,5 @@
+source: regression/input/type-errors/guard-io-readfile.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - "Function \"readFile\" cannot be used in a guard (IO effect)"
+  - "Found type errors; exiting."

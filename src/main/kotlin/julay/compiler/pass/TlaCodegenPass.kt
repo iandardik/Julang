@@ -2168,7 +2168,18 @@ private fun emitConjoined(
     val auxParams = mutableListOf<Pair<String, String>>()
     val auxNamesByLeaf = mutableMapOf<String, Set<String>>()
     val extraArgNames = collectTlaExtraArgNames(offers, pclasses, leafSpecs)
-    val bindPlan = analyzeTlaArgBind(offers, TlaEmitOpts.get(), extraArgNames)
+    val reservedBinders = linkedSetOf<String>().apply {
+        addAll(stateVarNames.values)
+        offers.forEach { offer ->
+            stateVarsByLeaf[offer.leaf.tlaName]?.let { addAll(it) }
+            pclasses[offer.leaf.name]?.localDecls()?.filterIsInstance<VarNode>()?.forEach { add(it.name) }
+        }
+    }
+    val bindPlan = analyzeTlaArgBind(
+        offers, TlaEmitOpts.get(), extraArgNames,
+        reservedBinderNames = reservedBinders,
+        pclasses = pclasses,
+    )
     TlaSkipConjuncts.install(bindPlan.skipConjuncts)
     val symbolTypes = mutableMapOf<String, Type>()
     offers.forEach { offer ->
@@ -4047,7 +4058,12 @@ internal fun typeToTlaDomain(
         // Seq(S) is infinite; TLC needs a length-bounded set of sequences.
         is ListType -> "BoundedSeq(${typeToTlaDomain(type.elementType)}, MaxListLen)"
         is SetType -> "SUBSET ${typeToTlaDomain(type.elementType)}"
-        is MapType -> "[${typeToTlaDomain(type.keyType)} -> ${typeToTlaDomain(type.valueType)}]"
+        // Sparse domains: total functions over every subset of K (not only full-domain maps).
+        is MapType -> {
+            val k = typeToTlaDomain(type.keyType)
+            val v = typeToTlaDomain(type.valueType)
+            "UNION { [__D -> $v] : __D \\in SUBSET $k }"
+        }
     is ObjClassType -> {
         if (TlaOpaqueIndexSort.isOpaque(type)) {
             // Action `\E` / structural domains: live CONSTANT only (no sentinel).
@@ -4084,7 +4100,11 @@ internal fun typeToTlaIoDomain(type: Type): String {
     return when (type) {
         is ListType -> "BoundedSeq(${typeToTlaIoDomain(type.elementType)}, 1)"
         is SetType -> "SUBSET ${typeToTlaIoDomain(type.elementType)}"
-        is MapType -> "[${typeToTlaIoDomain(type.keyType)} -> ${typeToTlaIoDomain(type.valueType)}]"
+        is MapType -> {
+            val k = typeToTlaIoDomain(type.keyType)
+            val v = typeToTlaIoDomain(type.valueType)
+            "UNION { [__D -> $v] : __D \\in SUBSET $k }"
+        }
         is ObjClassType -> {
             val single = TlaFieldProjection.get().singletonField(type)
             if (single != null) {
@@ -4174,7 +4194,7 @@ private fun collectProjectedSortConstants(
     }
     offers.groupBy { it.decl.action.name }.forEach { (_, group) ->
         val extra = collectTlaExtraArgNames(group, pclasses, leafSpecs)
-        val omit = analyzeTlaArgBind(group, TlaEmitOpts.get(), extra).omitArgTypeDomains()
+        val omit = analyzeTlaArgBind(group, TlaEmitOpts.get(), extra, pclasses = pclasses).omitArgTypeDomains()
         group.forEach { offer ->
             offer.decl.action.args.filter { offerRefsArg(offer, it.name) && it.name !in omit }.forEach { arg ->
                 collectSortConstants(arg.type, into)
@@ -4183,7 +4203,7 @@ private fun collectProjectedSortConstants(
     }
     offers.forEach { offer ->
         val extra = collectTlaExtraArgNames(listOf(offer), pclasses, leafSpecs)
-        val omit = analyzeTlaArgBind(listOf(offer), TlaEmitOpts.get(), extra).omitArgTypeDomains()
+        val omit = analyzeTlaArgBind(listOf(offer), TlaEmitOpts.get(), extra, pclasses = pclasses).omitArgTypeDomains()
         val pc = pclasses[offer.leaf.name] ?: return@forEach
         val also = if (offer.isConstructor) {
             pc.localDecls().filterIsInstance<ConstructorNode>()
@@ -4215,7 +4235,7 @@ private fun collectActionArgDomainModels(
 ) {
     offers.groupBy { it.decl.action.name }.forEach { (_, group) ->
         val extra = collectTlaExtraArgNames(group, pclasses, leafSpecs)
-        val omit = analyzeTlaArgBind(group, TlaEmitOpts.get(), extra).omitArgTypeDomains()
+        val omit = analyzeTlaArgBind(group, TlaEmitOpts.get(), extra, pclasses = pclasses).omitArgTypeDomains()
         group.forEach { offer ->
             offer.decl.action.args.filter { offerRefsArg(offer, it.name) && it.name !in omit }.forEach { arg ->
                 if (argLiteralDomain(group, arg.name, arg.type) == null) {
@@ -4226,7 +4246,7 @@ private fun collectActionArgDomainModels(
     }
     offers.forEach { offer ->
         val extra = collectTlaExtraArgNames(listOf(offer), pclasses, leafSpecs)
-        val omit = analyzeTlaArgBind(listOf(offer), TlaEmitOpts.get(), extra).omitArgTypeDomains()
+        val omit = analyzeTlaArgBind(listOf(offer), TlaEmitOpts.get(), extra, pclasses = pclasses).omitArgTypeDomains()
         val pc = pclasses[offer.leaf.name] ?: return@forEach
         val also = if (offer.isConstructor) {
             pc.localDecls().filterIsInstance<ConstructorNode>()
@@ -6362,12 +6382,23 @@ internal fun exprToTla(
                     TlaSymbolTypes.withExtra(hofBinderTypes(listOf(p), expr, expr.baseExpr)) {
                         when (try { expr.baseExpr.getType() } catch (_: RuntimeException) { null }) {
                             is ListType -> {
-                                val pred = recWithOverrides(hofBody, mapOf(p to p))
-                                "SelectSeq($xs, LAMBDA $p: $pred)"
+                                val taken = (argNames + bareStateVars + reservedNames +
+                                    stateVarNames.values + symbolOverrides.values).toMutableSet()
+                                // Avoid `LAMBDA sent: …` capturing the collection identifier.
+                                (unwrapParens(expr.baseExpr) as? SymbolValueExprNode)?.symbol?.let { taken += it }
+                                if (xs.matches(Regex("""[A-Za-z_][A-Za-z0-9_]*"""))) taken += xs
+                                val binder = allocTlaName(p, taken)
+                                val pred = recWithOverrides(hofBody, mapOf(p to binder))
+                                "SelectSeq($xs, LAMBDA $binder: $pred)"
                             }
                             is SetType -> {
-                                val pred = recWithOverrides(hofBody, mapOf(p to p))
-                                "{ $p \\in $xs : $pred }"
+                                val taken = (argNames + bareStateVars + reservedNames +
+                                    stateVarNames.values + symbolOverrides.values).toMutableSet()
+                                (unwrapParens(expr.baseExpr) as? SymbolValueExprNode)?.symbol?.let { taken += it }
+                                if (xs.matches(Regex("""[A-Za-z_][A-Za-z0-9_]*"""))) taken += xs
+                                val binder = allocTlaName(p, taken)
+                                val pred = recWithOverrides(hofBody, mapOf(p to binder))
+                                "{ $binder \\in $xs : $pred }"
                             }
                             else -> unresolvedTlaCall("method", "filter")
                         }

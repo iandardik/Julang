@@ -136,6 +136,9 @@ internal fun analyzeTlaArgBind(
     offers: List<TlaActionOffer>,
     config: TlaOptConfig,
     extraArgNames: Set<String> = emptySet(),
+    /** Bare state / TLA ids that must not be reused as `\E` binders (e.g. `sent` in `… \in sent`). */
+    reservedBinderNames: Set<String> = emptySet(),
+    pclasses: Map<String, ProcClassNode> = emptyMap(),
 ): TlaArgBindPlan {
     if (!config.determinedArgs && !config.fromCollection) return TlaArgBindPlan.EMPTY
     val argNames = linkedSetOf<String>()
@@ -154,7 +157,14 @@ internal fun analyzeTlaArgBind(
     val conflicted = mutableSetOf<String>()
     val skip = IdentityHashMap<ExprNode, Boolean>()
     val structBinds = mutableListOf<StructInSetBind>()
+    // Prefer `p_sent` over `\E sent \in sent` when the collection is a state var named `sent`.
     val takenStructNames = argNames.toMutableSet()
+    takenStructNames += reservedBinderNames
+    offers.forEach { offer ->
+        pclasses[offer.leaf.name]?.localDecls()?.filterIsInstance<VarNode>()?.forEach { vn ->
+            takenStructNames += vn.name
+        }
+    }
 
     fun progress(): Boolean {
         var changed = false

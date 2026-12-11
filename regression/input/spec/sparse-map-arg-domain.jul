@@ -1,0 +1,26 @@
+import julay.funlib.mapOf
+
+type Key := String
+type Value := String
+
+static proc Box {
+    var table : Map<Key, Value>
+
+    constructor initially(args : List<String>) {
+        transit:
+            table := mapOf()
+    }
+
+    internal transition replace(mp : Map<Key, Value>) {
+        transit:
+            table := mp
+    }
+}
+
+spec SparseMapArg := <true> Box <true> {
+    unsynced replace
+    Key := {"k1", "k2"}
+    Value := {"v1", "v2"}
+}
+
+compile SparseMapArg

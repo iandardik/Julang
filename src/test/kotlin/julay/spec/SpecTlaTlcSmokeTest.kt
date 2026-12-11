@@ -778,6 +778,52 @@ class SpecTlaTlcSmokeTest {
     }
 
     @Test
+    fun quantifierCaptureRenamesSentBinder() {
+        val source = File("regression/input/spec/tla-quantifier-capture-sent.jul")
+        val (tlaText, _) = compileSpecTla(source, "QuantifierCaptureSent")
+        assertFalse(
+            Regex("""\\E\s+sent\s+\\in\s+sent""").containsMatchIn(tlaText),
+            "struct-in-set binder must not capture state var sent;\n$tlaText",
+        )
+        assertTrue(
+            Regex("""\\E\s+p_sent\s+\\in\s+sent""").containsMatchIn(tlaText) ||
+                Regex("""\\E\s+\w+\s+\\in\s+sent""").containsMatchIn(tlaText),
+            "expected renamed binder over sent;\n$tlaText",
+        )
+        assertTrue(
+            tlaText.contains("LET x =="),
+            "x should still be LET-bound from the set element;\n$tlaText",
+        )
+    }
+
+    @Test
+    fun sparseMapArgDomainUsesUnionSubset() {
+        val source = File("regression/input/spec/sparse-map-arg-domain.jul")
+        val (tlaText, _) = compileSpecTla(
+            source,
+            "SparseMapArg",
+            // Keep Map state/action so the Map-typed `\E` domain is emitted.
+            tlaOptConfig = TlaOptConfig.fromDisableTlaOptFlag("unused-vars"),
+        )
+        assertTrue(
+            tlaText.contains("UNION") && tlaText.contains("SUBSET"),
+            "Map-typed action arg domain should be UNION { [D -> V] : D \\in SUBSET K };\n$tlaText",
+        )
+        assertTrue(
+            Regex("""UNION\s*\{\s*\[__D\s*->""").containsMatchIn(tlaText) ||
+                tlaText.contains("UNION { [__D ->"),
+            "expected sparse map domain binder __D;\n$tlaText",
+        )
+    }
+
+    @Test
+    fun emptyMapOfRecordFieldCompiles() {
+        val source = File("regression/input/spec/empty-mapof-record-field.jul")
+        val (tlaText, _) = compileSpecTla(source, "EmptyMapOfRecord")
+        assertTrue(tlaText.contains("Init"), "empty mapOf() record field fixture should emit TLA;\n$tlaText")
+    }
+
+    @Test
     fun fromCollectionBindsStructInSet() {
         val source = File("regression/input/spec/tla-from-collection-struct.jul")
         val (tlaText, _) = compileSpecTla(source, "FromCollectionStruct")

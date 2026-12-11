@@ -1,0 +1,5 @@
+source: regression/input/type-errors/guard-void-println.jul
+expectCompileFailure: true
+expectCompileOutputContains:
+  - "Function \"println\" cannot be used in an expression because it returns no value"
+  - "Found type errors; exiting."

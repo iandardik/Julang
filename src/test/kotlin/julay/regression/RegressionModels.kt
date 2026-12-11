@@ -28,6 +28,8 @@ data class CompileResult(
     val output: String,
     /** Native binaries keyed by program / compile-target name. */
     val binaries: Map<String, File>,
+    /** Process exit status from `julayc` (0 on success; non-zero after diagnostics). */
+    val exitCode: Int = 0,
 )
 
 data class RunConfig(

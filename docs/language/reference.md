@@ -78,7 +78,7 @@ Circular AG uses comma slots: `<P, A> C1 <G>` / `<G> C2 <A, Safe>` (A/G fluent).
 ## Funlib (`import julay.funlib.<name>`)
 
 Pure / expression helpers: `length` · `max` · `min` · `parseInt` · `startsWith` · `split` · `trim` · `portFromUrl`  
-(`split` / `trim` / `portFromUrl`: not for guards)
+Guards must be pure (no IO / void builtins).
 
 Effectful: `serveHttp` · `doHttpRequest` · `println` · `readln` · `readFile` · `writeFile` · `exitProgram(code)` · `delaySeconds` · `delayMillis`\
 `serveHttp` is also allowed in constructor `after:`. See [Delay-backed timers](effects.md#delay-backed-timers) for timeouts.\

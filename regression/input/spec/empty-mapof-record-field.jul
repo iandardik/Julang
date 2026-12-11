@@ -1,0 +1,25 @@
+import julay.funlib.mapOf
+
+type Delivery {
+    counts : Map<String, Int>
+}
+
+static proc Box {
+    var d : Delivery
+
+    constructor initially(args : List<String>) {
+        transit:
+            d := Delivery { counts := mapOf() }
+    }
+
+    internal transition noop() {
+        guard: true
+        transit: d := d
+    }
+}
+
+spec EmptyMapOfRecord := <true> Box <true> {
+    unsynced noop
+}
+
+compile EmptyMapOfRecord

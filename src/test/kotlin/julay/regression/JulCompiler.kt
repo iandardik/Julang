@@ -27,6 +27,7 @@ object JulCompiler {
             .start()
 
         val output = readProcessOutput(proc, timeoutMs, TimeUnit.MILLISECONDS)
+        val exitCode = proc.exitValue()
 
         val binaries = workspace.listFiles { f ->
             f.isFile &&
@@ -36,7 +37,7 @@ object JulCompiler {
                 f.canExecute()
         }?.associateBy { it.name } ?: emptyMap()
 
-        return CompileResult(output, binaries)
+        return CompileResult(output, binaries, exitCode)
     }
 
     private fun resolveCompilerJar(projectRoot: File): File {

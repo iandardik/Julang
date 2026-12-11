@@ -68,9 +68,9 @@ Import as `julay.funlib.<name>`. Bare names are not available without an import.
 | `min` | Smaller of two `Int`s | No | Yes |
 | `parseInt` | String → Int | No | Yes |
 | `startsWith` | String prefix test | No | Yes |
-| `split` | Split string | No | **No** |
-| `trim` | Trim whitespace | No | **No** |
-| `portFromUrl` | Parse port from URL string | No | **No** |
+| `split` | Split string | No | Yes |
+| `trim` | Trim whitespace | No | Yes |
+| `portFromUrl` | Parse port from URL string | No | Yes |
 | `readFile` | Read file contents → `String` | **Yes** (file I/O; TLA+ havocs) | **No** |
 | `writeFile` | Atomically write `String` contents to a path (void; creates parents) | **Yes** (file I/O) | **No** |
 | `println` | Print a line (void) | **Yes** (stdout) | **No** |

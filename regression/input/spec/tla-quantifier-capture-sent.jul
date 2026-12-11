@@ -1,0 +1,28 @@
+import julay.funlib.setOf
+
+type Msg {
+    dest : Int
+    value : Int
+}
+
+static proc Net {
+    var sent : Set<Msg>
+    var got : Int
+
+    constructor initially(args : List<String>) {
+        transit:
+            sent := setOf()
+            got := 0
+    }
+
+    transition recv(x : Int) {
+        guard: got >= 0 & Msg { dest := 0, value := x } in sent
+        transit: got := x
+    }
+}
+
+spec QuantifierCaptureSent := <true> Net <true> {
+    unsynced recv
+}
+
+compile QuantifierCaptureSent

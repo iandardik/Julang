@@ -149,6 +149,10 @@ object RegressionRunner {
             compileResult.binaries.isEmpty(),
             "Expected compile failure for case ${case.id} but binaries were produced: ${compileResult.binaries.keys}",
         )
+        assertTrue(
+            compileResult.exitCode != 0,
+            "Expected non-zero julayc exit for case ${case.id} but got ${compileResult.exitCode}\n--- output ---\n${compileResult.output}",
+        )
         case.expectCompileOutputContains.forEach { needle ->
             assertTrue(
                 compileResult.output.contains(needle),
