@@ -37,6 +37,12 @@ private fun tlaAfterNext(tlaText: String): String {
     return tlaText.substring(m.range.last + 1)
 }
 
+private fun tlaWithoutComments(tlaText: String): String =
+    tlaText.lineSequence().filterNot { it.trimStart().startsWith("\\*") }.joinToString("\n")
+
+private fun hasFirstLetBinding(tlaText: String, name: String): Boolean =
+    Regex("""\bLET\s+${Regex.escape(name)}\s*==""").containsMatchIn(tlaWithoutComments(tlaText))
+
 class SpecTlaTlcSmokeTest {
 
     @Test
@@ -349,12 +355,21 @@ class SpecTlaTlcSmokeTest {
                 tlaText.contains("WorkerTerminates == \\A i \\in DynProc : (Worker_constructed[i] ~> ~Worker_constructed[i])"),
                 "expected WorkerTerminates for the dynamic Worker;\n$tlaText",
             )
+            val spawnLines = spawnDef.lines().map { it.trim() }
+            val serverHeading = spawnLines.indexOf("\\* static proc Server")
+            val workerGates = spawnLines.indexOf("\\* proc Worker")
+            val workerUpdates = spawnLines.lastIndexOf("\\* proc Worker")
+            assertTrue(workerGates >= 0 && workerGates < serverHeading && serverHeading < workerUpdates, spawnDef)
+            assertEquals("/\\ ~Worker_constructed[i]", spawnLines[workerGates + 1], spawnDef)
+            assertEquals("/\\ ~Worker_retired[i]", spawnLines[workerGates + 2], spawnDef)
+            assertEquals("/\\ ready", spawnLines[serverHeading + 1], spawnDef)
             assertTrue(
-                spawnDef.contains("\\* Server transition logic") &&
-                    spawnDef.contains("\\* Worker constructor logic") &&
-                    spawnDef.indexOf("\\* Server transition logic") <
-                    spawnDef.indexOf("\\* Worker constructor logic"),
-                "expected per-proc transition-type logic comments in spawnWorker;\n$spawnDef",
+                spawnLines.subList(serverHeading + 1, workerUpdates).any { it.startsWith("/\\ ready' =") },
+                "expected the Server update under its heading;\n$spawnDef",
+            )
+            assertTrue(
+                spawnLines.getOrNull(workerUpdates + 1)?.startsWith("/\\ id' =") == true,
+                "expected the Worker initialization under its heading;\n$spawnDef",
             )
             val nextBody = tlaAfterNext(tlaText).substringBefore("\n\n")
             assertTrue(
@@ -655,7 +670,7 @@ class SpecTlaTlcSmokeTest {
             "determined-args should omit payload exists;\n$tlaText",
         )
         assertTrue(
-            tlaText.contains("LET payload ==") &&
+            hasFirstLetBinding(tlaText, "payload") &&
                 (tlaText.contains("[x |-> n") || tlaText.contains("[x |-> Box_n")),
             "expected LET payload == record;\n$tlaText",
         )
@@ -687,7 +702,7 @@ class SpecTlaTlcSmokeTest {
             "expected LET g and LET out;\n$tlaText",
         )
         assertTrue(
-            !Regex("""LET g == c\b""").containsMatchIn(tlaText),
+            !Regex("""LET\s+g == c\b""").containsMatchIn(tlaWithoutComments(tlaText)),
             "determiner should inline the let-bound name c;\n$tlaText",
         )
     }
@@ -712,7 +727,7 @@ class SpecTlaTlcSmokeTest {
             "CASE determined-args should omit x exists;\n$tlaText",
         )
         assertTrue(
-            tlaText.contains("LET x ==") &&
+            hasFirstLetBinding(tlaText, "x") &&
                 tlaText.contains("IF") &&
                 (tlaText.contains("THEN 0") || tlaText.contains("THEN  0")),
             "expected LET x == IF ... THEN 0;\n$tlaText",
@@ -763,7 +778,7 @@ class SpecTlaTlcSmokeTest {
             "from-collection should not quantify target over [id: Int];\n$tlaText",
         )
         assertTrue(
-            tlaText.contains("target_idx") && tlaText.contains("LET target =="),
+            tlaText.contains("target_idx") && hasFirstLetBinding(tlaText, "target"),
             "expected index binder and LET target;\n$tlaText",
         )
         val (offText, _) = compileSpecTla(
@@ -791,7 +806,7 @@ class SpecTlaTlcSmokeTest {
             "expected renamed binder over sent;\n$tlaText",
         )
         assertTrue(
-            tlaText.contains("LET x =="),
+            hasFirstLetBinding(tlaText, "x"),
             "x should still be LET-bound from the set element;\n$tlaText",
         )
     }
@@ -828,7 +843,7 @@ class SpecTlaTlcSmokeTest {
         val source = File("regression/input/spec/tla-from-collection-struct.jul")
         val (tlaText, _) = compileSpecTla(source, "FromCollectionStruct")
         assertTrue(
-            tlaText.contains("\\E msg \\in") && tlaText.contains("LET x =="),
+            tlaText.contains("\\E msg \\in") && hasFirstLetBinding(tlaText, "x"),
             "expected struct-in-set collection binder and LET x;\n$tlaText",
         )
         assertTrue(
@@ -2000,7 +2015,7 @@ class SpecTlaTlcSmokeTest {
             ).find(tlaText)?.groupValues?.get(1)
                 ?: error("missing ownerOf action;\n$tlaText")
             assertTrue(
-                ownerOf.contains("LET owner ==") && ownerOf.contains("LET meIsOwner =="),
+                hasFirstLetBinding(ownerOf, "owner") && hasFirstLetBinding(ownerOf, "meIsOwner"),
                 "expected map-index owner LET nested with transit meIsOwner LET;\n$ownerOf",
             )
             assertFalse(
@@ -2016,6 +2031,33 @@ class SpecTlaTlcSmokeTest {
             assertTrue(
                 ownerOf.contains("IF key \\in DOMAIN owners"),
                 "emitted LET should still protect the map read with IF … DOMAIN;\n$ownerOf",
+            )
+            val lines = ownerOf.lines().map { it.trim() }
+            val storeLogic = lines.zipWithNext().filter { it.first == "\\* static proc Store" }
+            assertEquals(2, storeLogic.size, ownerOf)
+            assertTrue(storeLogic.any { it.second.startsWith("/\\ lookups' =") }, ownerOf)
+            assertTrue(storeLogic.any { it.second.startsWith("owner ==") }, ownerOf)
+            assertTrue(
+                ownerOf.lines().windowed(3).any { (let, heading, binding) ->
+                    let.trim() == "/\\ LET" && heading.trim() == "\\* static proc Store" &&
+                        binding.trimStart().startsWith("owner ==") &&
+                        heading.takeWhile { it == ' ' } == binding.takeWhile { it == ' ' }
+                },
+                "expected the Store heading inside LET and aligned with the binding;\n$ownerOf",
+            )
+            assertFalse(ownerOf.contains("Action preconditions"), ownerOf)
+            assertTrue(
+                ownerOf.lines().zipWithNext().any { (heading, next) ->
+                    heading.trim() == "\\* proc Put" && next.trim() == "/\\ Put_constructed[i]" &&
+                        heading.takeWhile { it == ' ' } == next.takeWhile { it == ' ' }
+                },
+                "expected the generated Put lifecycle check under its heading;\n$ownerOf",
+            )
+            assertTrue(
+                lines.zipWithNext().any { (heading, next) ->
+                    heading == "\\* proc Put" && next.startsWith("/\\ step[")
+                },
+                "expected the Put guard under its heading;\n$ownerOf",
             )
             File(work, "MapIndexLetIn.tla").writeText(tlaText)
             File(work, "MapIndexLetIn.cfg").writeText(emit.cfgText)
@@ -2946,7 +2988,7 @@ class SpecTlaTlcSmokeTest {
                 "expected wrapped non-flipped error cond;\n$tlaText",
             )
             assertTrue(
-                startDef.indexOf("constructor assumption") < startDef.indexOf("constructor logic"),
+                startDef.substringAfter("\\* P constructor assumption").contains("\\* static proc P"),
                 "assumption must precede logic;\n$tlaText",
             )
             assertTrue(
@@ -2991,7 +3033,7 @@ class SpecTlaTlcSmokeTest {
                 "expected negated error condition;\n$tlaText",
             )
             assertTrue(
-                tickDef.indexOf("transition assumption") < tickDef.indexOf("transition logic"),
+                tickDef.substringAfter("\\* P internal transition assumption").contains("\\* static proc P"),
                 "assumption must precede logic;\n$tlaText",
             )
             assertTrue(

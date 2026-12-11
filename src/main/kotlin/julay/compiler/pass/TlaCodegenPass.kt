@@ -1318,7 +1318,7 @@ internal data class TlaActionOffer(
 )
 
 /**
- * Transition-type label for TLA section comments, matching analyze/`ListActions` wording:
+ * Transition-type label for TLA assumption comments, matching analyze/`ListActions` wording:
  * `constructor` / `transition`, with the declared modifier when present.
  * Uses [TlaActionOffer.decl] modifier (not [TlaActionOffer.role]), since constructors are stored as
  * Internal on the offer for codegen grouping while their decl modifier remains Default.
@@ -2138,6 +2138,44 @@ private fun allTlaVars(
         }
     }
 
+private data class TlaActionFragment(
+    val text: String,
+    val owner: TlaActionOffer? = null,
+    val section: String = "logic",
+)
+
+private fun actionHeading(offer: TlaActionOffer, section: String = "logic"): String =
+    if (section == "logic") {
+        val declaration = if (offer.leaf.isDynamic) "proc" else "static proc"
+        "\\* $declaration ${offer.leaf.name}"
+    } else {
+        "\\* ${offer.leaf.name} ${tlaTransitionTypeLabel(offer)} $section"
+    }
+
+private fun renderActionFragments(
+    fragments: List<TlaActionFragment>,
+    continuationIndent: String,
+    initialIndent: String = "",
+    alignFirstConjunct: Boolean = false,
+): String = buildString {
+    var previous: TlaActionFragment? = null
+    fragments.forEachIndexed { index, fragment ->
+        if (index > 0) append('\n')
+        // Keep the main action's first conjunct aligned with its continuation lines.
+        val alignFirst = index == 0 && alignFirstConjunct
+        val indent = if (index == 0 && !alignFirst) initialIndent else continuationIndent
+        val owner = fragment.owner
+        val heading = if (owner != null && (owner !== previous?.owner || fragment.section != previous?.section)) {
+            actionHeading(owner, fragment.section)
+        } else null
+        if (heading != null) {
+            append(indent).appendLine(heading)
+        }
+        append(indent).append(fragment.text)
+        previous = fragment
+    }
+}
+
 private fun emitConjoined(
     name: String,
     offers: List<TlaActionOffer>,
@@ -2162,7 +2200,7 @@ private fun emitConjoined(
             }
         }
     }
-    val parts = mutableListOf<String>()
+    val parts = mutableListOf<TlaActionFragment>()
     val changed = mutableSetOf<String>()
     val argParams = mutableListOf<Pair<String, String>>()
     val auxParams = mutableListOf<Pair<String, String>>()
@@ -2691,7 +2729,7 @@ private fun emitConjoined(
         }
     }
 
-    // Per-offer sections: assumptions (from error:), then comment + gates; keep; then guards + transits.
+    // Preserve the preconditions before any participant's guards and updates.
     offers.forEach { offer ->
         val self = selfOf(offer.leaf)
         val auxNames = auxNamesByLeaf[offer.leaf.tlaName].orEmpty()
@@ -2700,28 +2738,27 @@ private fun emitConjoined(
         val bare = stateVarsByLeaf[offer.leaf.tlaName].orEmpty()
 
         if (offer.decl.errors.isNotEmpty()) {
-            parts += "\\* ${offer.leaf.name} ${tlaTransitionTypeLabel(offer)} assumption"
             offer.decl.errors.forEach { arm ->
                 val assumed = negateErrorCondition(arm.condExpr())
-                parts += "/\\ ${exprToTla(
+                val rendered = exprToTla(
                     assumed, leafCtx, argNames, self,
                     bareStateVars = bare,
                     stateVarNames = stateVarNames,
                     symbolOverrides = exprOverrides,
                     linePrefix = "/\\ ",
-                )}"
+                )
+                parts += TlaActionFragment("/\\ $rendered", offer, "assumption")
             }
         }
 
-        parts += "\\* ${offer.leaf.name} ${tlaTransitionTypeLabel(offer)} logic"
         if (offer.leaf.tlaName !in foldedCtorLeaves) {
             val c = stateTlaName(offer.leaf.tlaName, "constructed", stateVarNames)
             val r = stateTlaName(offer.leaf.tlaName, "retired", stateVarNames)
             if (offer.isConstructor) {
-                parts += if (self != null) "/\\ ~$c[$self]" else "/\\ ~$c"
-                parts += if (self != null) "/\\ ~$r[$self]" else "/\\ ~$r"
+                parts += TlaActionFragment(if (self != null) "/\\ ~$c[$self]" else "/\\ ~$c", offer)
+                parts += TlaActionFragment(if (self != null) "/\\ ~$r[$self]" else "/\\ ~$r", offer)
             } else {
-                parts += if (self != null) "/\\ $c[$self]" else "/\\ $c"
+                parts += TlaActionFragment(if (self != null) "/\\ $c[$self]" else "/\\ $c", offer)
             }
         }
 
@@ -2747,7 +2784,7 @@ private fun emitConjoined(
         }
         b.keep.forEach { (path, expr) ->
             val lhs = emitUnwrappedFieldPath(argTla(b.tmp), elemType, path)
-            parts += "/\\ $lhs = ${emitBound(expr)}"
+            parts += TlaActionFragment("/\\ $lhs = ${emitBound(expr)}")
         }
     }
 
@@ -2798,9 +2835,9 @@ private fun emitConjoined(
         if (actionLetBindings.isNotEmpty()) {
             // Must be a conjunct: bare LET between /\\ neighbors is a TLA+ parse error.
             val body = offerParts.joinToString("\n  ").ifEmpty { "TRUE" }
-            parts += "/\\ ${wrapTlaLet(actionLetBindings, body)}"
+            parts += TlaActionFragment("/\\ ${wrapTlaLet(actionLetBindings, body)}", offer)
         } else {
-            parts += offerParts
+            parts += offerParts.map { TlaActionFragment(it, offer) }
         }
     }
 
@@ -2823,7 +2860,7 @@ private fun emitConjoined(
         val fluentUpdates = emitFluentUpdatesForAction(
             fluentPlan, julayAction, indexTla, argTlaByJulay, argTypesByJulay,
         )
-        parts += fluentUpdates
+        parts += fluentUpdates.map { TlaActionFragment(it) }
         changed += fluentsChangedByAction(fluentPlan, julayAction)
     }
 
@@ -2834,11 +2871,11 @@ private fun emitConjoined(
         return null
     }
     if (unchanged.isNotEmpty()) {
-        parts += "/\\ UNCHANGED <<${unchanged.joinToString(", ")}>>"
+        parts += TlaActionFragment("/\\ UNCHANGED <<${unchanged.joinToString(", ")}>>")
     }
     // After fluent EXCEPT / UNCHANGED so primed fluent cells are defined for TLC.
     if (fluentPlan != null) {
-        parts += emitFluentAssumePrime(fluentPlan)
+        parts += emitFluentAssumePrime(fluentPlan).map { TlaActionFragment(it) }
     }
 
     val indexParams = mutableListOf<Pair<String, String>>()
@@ -2856,11 +2893,14 @@ private fun emitConjoined(
     val indexBinderNames = indexParams.map { it.first }.toSet()
 
     val letBindings = mutableListOf<Pair<String, String>>()
+    val letOwners = mutableMapOf<String, TlaActionOffer>()
     // Map-index determined RHSs must sit in a nested LET *after* domain guards so TLC
     // short-circuits `/\` and does not apply `store[k]` when `k \notin DOMAIN store`.
     val mapIndexLets = mutableListOf<Pair<String, String>>()
     bindPlan.listBinds.forEach { b ->
-        letBindings += argTla(b.arg) to "${emitBound(b.list)}[${argTla(b.index)}]"
+        val tlaArg = argTla(b.arg)
+        letBindings += tlaArg to "${emitBound(b.list)}[${argTla(b.index)}]"
+        bindPlan.bindingOwners[b.arg]?.let { letOwners[tlaArg] = it }
     }
     bindPlan.structBinds.forEach { b ->
         val elemType = try {
@@ -2873,45 +2913,48 @@ private fun emitConjoined(
             val rhs = emitUnwrappedFieldPath(argTla(b.tmp), elemType, path)
             // Index binders stay as action params (for Next `\E n \in …`); do not LET-shadow them.
             if (tlaArg in indexBinderNames) {
-                parts += "/\\ $rhs = $tlaArg"
+                parts += TlaActionFragment("/\\ $rhs = $tlaArg")
             } else if (letBindings.any { it.first == tlaArg }) {
                 // Same arg on multiple struct fields (e.g. src := sender, from := sender).
-                parts += "/\\ $rhs = $tlaArg"
+                parts += TlaActionFragment("/\\ $rhs = $tlaArg")
             } else {
                 letBindings += tlaArg to rhs
+                bindPlan.bindingOwners[b.tmp]?.let { letOwners[tlaArg] = it }
             }
         }
     }
     bindPlan.determined.forEach { (arg, expr) ->
         if (arg in constGlobalArgBinds) return@forEach
         val tlaArg = argTla(arg)
+        val owner = bindPlan.bindingOwners[arg]
         if (tlaArg in indexBinderNames) {
-            parts += "/\\ $tlaArg = ${emitBound(expr)}"
+            parts += TlaActionFragment("/\\ $tlaArg = ${emitBound(expr)}", owner)
         } else if (collectMapIndexesInValue(expr).isNotEmpty()) {
             // Nest after prior /\ conjuncts so TLC short-circuits before bare m[k].
             mapIndexLets += tlaArg to emitBound(expr, "      $tlaArg == ")
         } else {
             letBindings += tlaArg to emitBound(expr, "      $tlaArg == ")
         }
+        if (tlaArg !in indexBinderNames && owner != null) letOwners[tlaArg] = owner
     }
     val mapLetNames = mapIndexLets.map { it.first }.toSet()
     fun usesMapLet(part: String): Boolean =
         mapLetNames.any { name ->
             Regex("(?<![A-Za-z0-9_])${Regex.escape(name)}(?![A-Za-z0-9_])").containsMatchIn(part)
         }
-    val beforeMapLets = parts.filterNot { usesMapLet(it) }
-    val afterMapLets = parts.filter { usesMapLet(it) }
+    val (afterMapLets, beforeMapLets) = parts.partition { usesMapLet(it.text) }
     val afterDomainBody = if (mapIndexLets.isEmpty()) {
-        parts.joinToString("\n  ")
+        renderActionFragments(parts, "  ", alignFirstConjunct = true)
     } else {
         val nested = wrapTlaLet(
             mapIndexLets,
-            afterMapLets.joinToString("\n  ").ifEmpty { "TRUE" },
+            renderActionFragments(afterMapLets, "  ").ifEmpty { "TRUE" },
+            letOwners,
         )
-        val prefix = beforeMapLets.joinToString("\n  ")
+        val prefix = renderActionFragments(beforeMapLets, "  ", alignFirstConjunct = true)
         if (prefix.isEmpty()) nested else "$prefix\n  /\\ $nested"
     }
-    val body = wrapTlaLet(letBindings, afterDomainBody)
+    val body = wrapTlaLet(letBindings, afterDomainBody, letOwners)
     // Aux params that are already index binders (same name) are dropped by distinctBy.
     // Determined / struct-bound also-args are omitted from type-domain `\E`, but index
     // binders must stay: set domains like `msgs[n]` still need `\E n \in NodeSet` in Next.
@@ -5489,15 +5532,23 @@ private fun typeOfBaseExpr(expr: ExprNode): Type? = try {
  * result stays valid when embedded as a junction conjunct (`/\ LET … IN /\ …`): SANY rejects
  * a `/\\` after `IN` at the same column as that conjunct's `/\\`.
  */
-internal fun wrapTlaLet(bindings: List<Pair<String, String>>, body: String): String {
+internal fun wrapTlaLet(
+    bindings: List<Pair<String, String>>,
+    body: String,
+    bindingOwners: Map<String, TlaActionOffer> = emptyMap(),
+): String {
     if (bindings.isEmpty()) return body
-    val defs = bindings.joinToString("\n      ") { (n, e) -> "$n == $e" }
+    val fragments = bindings.map { (name, value) -> TlaActionFragment("$name == $value", bindingOwners[name]) }
+    val defs = if (fragments.any { it.owner != null }) {
+        "\n" + renderActionFragments(fragments, "      ", initialIndent = "      ")
+    } else {
+        " " + fragments.joinToString("\n      ") { it.text }
+    }
     val multiLine = body.contains('\n') || defs.contains('\n')
     return if (multiLine) {
-        val indentedBody = padPreservingRelative(body, "    ")
-        "LET $defs\n     IN\n$indentedBody"
+        "LET$defs\n     IN\n${body.prependIndent("    ")}"
     } else {
-        "LET $defs IN $body"
+        "LET$defs IN $body"
     }
 }
 

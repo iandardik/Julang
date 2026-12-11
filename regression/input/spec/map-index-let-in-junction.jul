@@ -9,6 +9,7 @@ type Key := String
 
 static proc Store {
     var owners : Map<Key, String> := mapOf()
+    var lookups : Int := 0
 
     constructor initially(args : List<String>) {}
 
@@ -19,6 +20,8 @@ static proc Store {
             } else {
                 ""
             }
+        transit:
+            lookups := lookups + 1
     }
 }
 
@@ -51,7 +54,7 @@ proc Put {
     }
 }
 
-invariant Inv := true
+invariant Inv := Store.lookups >= 0
 
 spec MapIndexLetIn := Store || Put |= Inv {
     Key := {"k1"}

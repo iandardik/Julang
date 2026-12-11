@@ -22,6 +22,8 @@ internal data class TlaArgBindPlan(
     val setBinds: List<SetMemberBind>,
     val structBinds: List<StructInSetBind>,
     val projected: List<ProjectedArgBind> = emptyList(),
+    /** Origin of a local LET binding, keyed by argument or temporary record binder. */
+    val bindingOwners: Map<String, TlaActionOffer> = emptyMap(),
 ) {
     fun skipped(expr: ExprNode): Boolean =
         skipConjuncts.containsKey(expr) || skipConjuncts.containsKey(unwrapParen(expr))
@@ -150,10 +152,12 @@ internal fun analyzeTlaArgBind(
     extraArgNames.forEach { argNames += it }
     if (argNames.isEmpty()) return TlaArgBindPlan.EMPTY
 
-    val conjuncts = offers.flatMap { offer ->
-        offer.decl.guards.flatMap { collectGuardConjuncts(it) }
+    val ownedConjuncts = offers.flatMap { offer ->
+        offer.decl.guards.flatMap { collectGuardConjuncts(it) }.map { offer to it }
     }
+    val conjuncts = ownedConjuncts.map { it.second }
     val bound = linkedMapOf<String, Bound>()
+    val bindingOwners = mutableMapOf<String, TlaActionOffer>()
     val conflicted = mutableSetOf<String>()
     val skip = IdentityHashMap<ExprNode, Boolean>()
     val structBinds = mutableListOf<StructInSetBind>()
@@ -169,7 +173,7 @@ internal fun analyzeTlaArgBind(
     fun progress(): Boolean {
         var changed = false
         if (config.determinedArgs) {
-            for (c in conjuncts) {
+            for ((offer, c) in ownedConjuncts) {
                 if (skip.containsKey(c.expr)) continue
                 val det = matchDetermined(c.expr, argNames, bound.keys, conflicted, extraArgNames)
                 if (det != null) {
@@ -184,6 +188,7 @@ internal fun analyzeTlaArgBind(
                     if (arg in conflicted) continue
                     if (existing != null && existing !is Bound.Determined) continue
                     bound[arg] = Bound.Determined(expr)
+                    bindingOwners[arg] = offer
                     skip[c.expr] = true
                     changed = true
                     continue
@@ -200,6 +205,7 @@ internal fun analyzeTlaArgBind(
                     }
                     if (existing != null && existing !is Bound.Determined) continue
                     bound[arg] = Bound.Determined(expr)
+                    bindingOwners[arg] = offer
                     hit.skipNodes.forEach { skip[it] = true }
                     changed = true
                 }
@@ -207,7 +213,7 @@ internal fun analyzeTlaArgBind(
         }
         if (config.fromCollection) {
             val unbound = argNames.filter { it !in bound }.toSet()
-            for (c in conjuncts) {
+            for ((offer, c) in ownedConjuncts) {
                 if (skip.containsKey(c.expr)) continue
                 matchSetMember(c.expr, unbound)?.let { (arg, setExpr) ->
                     bound[arg] = Bound.SetMember(substLetEnv(setExpr, c.letEnv))
@@ -218,6 +224,7 @@ internal fun analyzeTlaArgBind(
                 if (skip.containsKey(c.expr)) continue
                 matchListIndex(c.expr, unbound)?.let { (arg, field, listExpr) ->
                     bound[arg] = Bound.ListIndex("${arg}_idx", substLetEnv(listExpr, c.letEnv))
+                    bindingOwners[arg] = offer
                     skip[c.expr] = true
                     dropImpliedBounds(conjuncts, skip, arg, field, listExpr)
                     changed = true
@@ -226,6 +233,7 @@ internal fun analyzeTlaArgBind(
                 if (skip.containsKey(c.expr)) continue
                 matchStructInSet(c.expr, unbound, takenStructNames)?.let { struct ->
                     structBinds += struct
+                    bindingOwners[struct.tmp] = offer
                     struct.argPaths.forEach { (arg, path) ->
                         bound[arg] = Bound.StructField(struct.tmp, path)
                     }
@@ -244,6 +252,7 @@ internal fun analyzeTlaArgBind(
                         struct.keep.map { (path, expr) -> path to substLetEnv(expr, c.letEnv) },
                     )
                     structBinds += subst
+                    bindingOwners[subst.tmp] = offer
                     subst.argPaths.forEach { (arg, path) ->
                         bound[arg] = Bound.StructField(subst.tmp, path)
                     }
@@ -305,6 +314,7 @@ internal fun analyzeTlaArgBind(
         setBinds = setBinds,
         structBinds = structBinds,
         projected = projectedBinds,
+        bindingOwners = bindingOwners,
     )
 }
 
