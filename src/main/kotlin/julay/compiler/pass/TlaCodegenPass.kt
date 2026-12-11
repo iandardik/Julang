@@ -1167,10 +1167,11 @@ private fun emitProjectedTla(
                 appendLine("INVARIANT $invOp")
             }
         }
-        // Explicit angle-bracket AG Obls omit PROPERTY *Terminates; |= and plain keep them.
+        // Emit PROPERTY lines commented out so TLC skips liveness by default.
+        // Explicit angle-bracket AG Obls still omit them entirely; |= and plain list them commented.
         if (circularSide == null && !omitCfgLiveness) {
             terminatesPropNames.forEach { name ->
-                appendLine("PROPERTY $name")
+                appendLine("\\* PROPERTY $name")
             }
         }
         appendLine("CHECK_DEADLOCK FALSE")
@@ -1208,7 +1209,7 @@ private fun emitProjectedTla(
             if (constraintDef != null) {
                 appendLine("CONSTRAINT StateConstraint")
             }
-            appendLine("PROPERTY SC2Prop")
+            appendLine("\\* PROPERTY SC2Prop")
             appendLine("CHECK_DEADLOCK FALSE")
             // Reuse the same CONSTANT models as the primary cfg.
             cfg.lines().filter { it.startsWith("CONSTANT ") }.forEach { appendLine(it) }

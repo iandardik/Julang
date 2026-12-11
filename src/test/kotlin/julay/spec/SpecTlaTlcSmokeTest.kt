@@ -1274,8 +1274,8 @@ class SpecTlaTlcSmokeTest {
                 "CircSide.cfg should check SC1 under SpecSC1;\n$circCfg",
             )
             assertTrue(
-                circSc2.contains("SPECIFICATION Spec") && circSc2.contains("PROPERTY SC2Prop"),
-                "CircSide_SC2.cfg should check SC2Prop;\n$circSc2",
+                circSc2.contains("SPECIFICATION Spec") && circSc2.contains("\\* PROPERTY SC2Prop"),
+                "CircSide_SC2.cfg should list SC2Prop commented out;\n$circSc2",
             )
             assertTlcCompletesWithoutEvalError(work, "CircSide")
         } finally {
@@ -2376,7 +2376,10 @@ class SpecTlaTlcSmokeTest {
                 tlaText.contains("Spec == Init /\\ [][Next]_vars /\\ Fairness"),
                 "expected Fairness conjunct in Spec;\n$tlaText",
             )
-            assertTrue(cfg.readText().contains("PROPERTY LeafTerminates"), "expected Terminates in cfg")
+            assertTrue(
+                cfg.readText().contains("\\* PROPERTY LeafTerminates"),
+                "expected commented Terminates in cfg",
+            )
             tla.copyTo(File(work, "ReturnSpec.tla"), overwrite = true)
             cfg.copyTo(File(work, "ReturnSpec.cfg"), overwrite = true)
             tla.delete()
@@ -2820,15 +2823,16 @@ class SpecTlaTlcSmokeTest {
             "Sys |= G must not use SpecSafety;\n${models.cfgText}",
         )
         assertTrue(
-            models.cfgText.contains("PROPERTY LeafTerminates"),
-            "Sys |= G (even with unsynced) should list Terminates;\n${models.cfgText}",
+            models.cfgText.contains("\\* PROPERTY LeafTerminates"),
+            "Sys |= G (even with unsynced) should list Terminates commented out;\n${models.cfgText}",
         )
         assertTrue(
             explicit.cfgText.contains("SPECIFICATION SpecSafety"),
             "explicit <A> Sys <G> should use SpecSafety;\n${explicit.cfgText}",
         )
         assertFalse(
-            explicit.cfgText.contains("PROPERTY LeafTerminates"),
+            explicit.cfgText.lines().any { it.trim().startsWith("PROPERTY LeafTerminates") } ||
+                explicit.cfgText.contains("\\* PROPERTY LeafTerminates"),
             "explicit AG must omit PROPERTY *Terminates;\n${explicit.cfgText}",
         )
         assertTrue(
