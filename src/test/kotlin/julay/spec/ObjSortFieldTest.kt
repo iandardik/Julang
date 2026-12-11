@@ -123,7 +123,7 @@ class ObjSortFieldTest {
             static proc Peer {
                 var ack : Boolean := false
                 constructor initially(args : List<String>) {}
-                transition ping() { transit: ack := true }
+                internal transition ping() { transit: ack := true }
             }
             proc App := Peer
             compile App, Sys

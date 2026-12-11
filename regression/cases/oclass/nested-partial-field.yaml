@@ -1,6 +1,0 @@
-disabled: true  # needs Go-port rewrite (unbound/HOF/handler fold)
-source: regression/input/oclass/nested-partial-field.jul
-programs:
-  - name: NestedPartialFieldTest
-    run:
-      timeoutMs: 60000

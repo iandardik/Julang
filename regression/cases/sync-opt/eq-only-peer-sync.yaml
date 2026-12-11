@@ -1,6 +1,5 @@
 source: regression/input/sync-opt/eq-only-peer-sync.jul
-tags: [sync-opt, sync-opt-parity]
-compileTwiceWithDisableOpt: true
+tags: [sync-opt]
 programs:
   - name: EqOnlyPeerSync
     run:

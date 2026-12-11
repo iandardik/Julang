@@ -10,8 +10,9 @@ object JulProcess {
         val stdout: StringBuilder,
         val reader: Thread,
     ) {
+        /** Capture stdout until the process exits or [millis] elapses, whichever first. */
         fun collect(millis: Long): String {
-            Thread.sleep(millis)
+            process.waitFor(millis, TimeUnit.MILLISECONDS)
             reader.join(500)
             return stdout.toString()
         }

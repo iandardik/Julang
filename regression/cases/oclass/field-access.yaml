@@ -1,7 +1,0 @@
-disabled: true  # needs Go-port rewrite (unbound/HOF/handler fold)
-source: regression/input/oclass/field-access.jul
-programs:
-  - name: FieldAccessTest
-    run:
-      background: true
-      durationMs: 500

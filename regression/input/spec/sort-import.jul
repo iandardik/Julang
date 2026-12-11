@@ -7,7 +7,7 @@ static proc Counter {
         transit: n := 0
     }
 
-    transition bump() {
+    internal transition bump() {
         guard: n < 3
         transit: n := n + 1
     }

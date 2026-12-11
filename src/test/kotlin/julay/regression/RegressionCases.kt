@@ -33,8 +33,6 @@ object RegressionCases {
         val expectCompileOutputContains =
             (root["expectCompileOutputContains"] as? List<*>)?.map { it.toString() } ?: emptyList()
         val compileArgs = (root["compileArgs"] as? List<*>)?.map { it.toString() } ?: emptyList()
-        // Go codegen has no opt-parity recompile path; ignore legacy YAML flag / tag.
-        val compileTwiceWithDisableOpt = false
         @Suppress("UNCHECKED_CAST")
         val programsRaw = root["programs"] as? List<Map<String, Any>> ?: emptyList()
         val programs = programsRaw.map { parseProgram(it) }
@@ -47,7 +45,7 @@ object RegressionCases {
         return CaseFile(
             caseId(casesDir, file), source, tags, disabled,
             expectCompileFailure, expectCompileOutputContains, programs, expectBinaries,
-            compileArgs, compileTwiceWithDisableOpt,
+            compileArgs,
         )
     }
 

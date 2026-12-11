@@ -183,28 +183,40 @@ object RegressionRunner {
 
         var activeBackground = background
         try {
+            // HTTP cases get an ephemeral port passed as the last CLI arg (see server fixtures).
+            val httpPort = if (capped.http.isNotEmpty() || case.tags.contains("http")) {
+                HttpProbe.allocatePort()
+            } else {
+                null
+            }
+            val runArgs = if (httpPort != null) capped.args + httpPort.toString() else capped.args
+
             if (program.dependsOn != null) {
                 val depBinary = binaries[program.dependsOn]
                     ?: throw AssertionError("dependsOn ${program.dependsOn} not found for ${program.name}")
                 activeBackground?.destroy()
-                activeBackground = JulProcess.startBackground(depBinary, workspace, emptyList())
-                HttpProbe.waitForPort(portWaitMs(deadlineMs))
+                val depArgs = if (httpPort != null) listOf(httpPort.toString()) else emptyList()
+                activeBackground = JulProcess.startBackground(depBinary, workspace, emptyList(), depArgs)
+                if (httpPort != null) {
+                    HttpProbe.waitForPort(httpPort, portWaitMs(deadlineMs))
+                }
             }
 
             val stdout = when {
                 capped.http.isNotEmpty() -> {
                     activeBackground?.destroy()
-                    activeBackground = JulProcess.startBackground(binary, workspace, capped.stdin, capped.args)
-                    HttpProbe.waitForPort(portWaitMs(deadlineMs))
-                    capped.http.forEach { HttpProbe.postExpectBody(it.post, it.expectBody) }
+                    activeBackground = JulProcess.startBackground(binary, workspace, capped.stdin, runArgs)
+                    val port = httpPort!!
+                    HttpProbe.waitForPort(port, portWaitMs(deadlineMs))
+                    capped.http.forEach { HttpProbe.postExpectBody(port, it.post, it.expectBody) }
                     val captureMs = capped.durationMs ?: 3_000L
                     activeBackground!!.collect(RegressionTimeouts.capMs(captureMs, deadlineMs))
                 }
                 capped.background -> {
                     activeBackground?.destroy()
-                    activeBackground = JulProcess.startBackground(binary, workspace, capped.stdin, capped.args)
-                    if (capped.http.isNotEmpty() || case.tags.contains("http")) {
-                        HttpProbe.waitForPort(portWaitMs(deadlineMs))
+                    activeBackground = JulProcess.startBackground(binary, workspace, capped.stdin, runArgs)
+                    if (httpPort != null) {
+                        HttpProbe.waitForPort(httpPort, portWaitMs(deadlineMs))
                     }
                     val captureMs = capped.durationMs ?: capped.timeoutMs
                     activeBackground!!.collect(RegressionTimeouts.capMs(captureMs, deadlineMs))

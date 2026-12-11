@@ -53,7 +53,7 @@ class SpecGuaranteeFormsTest {
             static proc Counter {
                 var n : Int
                 constructor initially(args : List<String>) { transit: n := 0 }
-                transition bump() { transit: n := n + 1 }
+                internal transition bump() { transit: n := n + 1 }
             }
             invariant Bound := Counter.n >= 0
             spec NamedAg := <true> Counter <Bound>
@@ -87,7 +87,7 @@ class SpecGuaranteeFormsTest {
             static proc Counter {
                 var n : Int
                 constructor initially(args : List<String>) { transit: n := 0 }
-                transition bump() { transit: n := n + 1 }
+                internal transition bump() { transit: n := n + 1 }
             }
             spec InlineAg := <true> Counter <Counter.n >= 0>
             spec InlineModels := Counter |= Counter.n >= 0

@@ -136,7 +136,7 @@ class CompileOverrideTest {
             static proc Solo {
                 var n : Int
                 constructor initially(args : List<String>) { transit: n := 0 }
-                transition bump() { transit: n := n + 1 }
+                internal transition bump() { transit: n := n + 1 }
             }
             """.trimIndent(),
         )

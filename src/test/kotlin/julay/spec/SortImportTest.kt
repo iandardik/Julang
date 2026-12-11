@@ -28,7 +28,7 @@ class SortImportTest {
             static proc Counter {
                 var n : Int
                 constructor initially(args : List<String>) { transit: n := 0 }
-                transition bump() { transit: n := n + 1 }
+                internal transition bump() { transit: n := n + 1 }
             }
             spec S := Counter[i : NodeSet] {
                 NodeSet := { "n1", "n2" }

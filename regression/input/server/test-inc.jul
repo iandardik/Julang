@@ -1,6 +1,7 @@
 import julay.funlib.serveHttp
 import julay.funlib.delaySeconds
 import julay.funlib.println
+import julay.funlib.parseInt
 
 static proc Counter {
     var counter : Int
@@ -55,7 +56,8 @@ static proc PeriodicPrint {
 static proc ServerStarter {
     constructor initially(args : List<String>) {
         after:
-            serveHttp(8000, IncHandler.req ~> IncHandler.respond)
+            // Harness passes an ephemeral listen port as args[1].
+            serveHttp(parseInt(args[1]), IncHandler.req ~> IncHandler.respond)
     }
 }
 

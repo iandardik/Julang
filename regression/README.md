@@ -76,7 +76,9 @@ All fields under `run` are optional except that each program should have a `run`
 | Field | Default | Description |
 |-------|---------|-------------|
 | `timeoutMs` | `30000` | Max time to wait for the program to **exit** (foreground runs only). |
-| `durationMs` | — | How long to capture stdout from a **background** process (ms). Used with `http` or `background: true`. Falls back to `3000` when `http` is set and `durationMs` is omitted; falls back to `timeoutMs` when only `background: true`. |
+| `durationMs` | — | How long to capture stdout from a **background** process (ms). Used with `http` or `background: true`. Falls back to `3000` when `http` is set and `durationMs` is omitted; falls back to `timeoutMs` when only `background: true`. Capture ends early if the process exits. |
+
+Each YAML case also has a hard **aggregate** budget (`RegressionTimeouts.CASE_MS`, currently 30s) covering compile + Go build + all program runs. Requested `timeoutMs` / `durationMs` values are capped to whatever time remains in that budget. Keep cases fast; needing more than a few seconds of run time is usually a bug, not a reason to raise the budget.
 
 ### Input
 
@@ -101,7 +103,7 @@ The harness picks a mode based on which fields you set:
 | Mode | When | Behavior |
 |------|------|----------|
 | **Foreground** | Default (no `http`, no `background`) | Run binary until it exits or `timeoutMs` elapses. |
-| **HTTP + server** | `http` list is non-empty | Start program in background, wait for port 8000, send each HTTP check, capture stdout for `durationMs` (default 3s), then stop. |
+| **HTTP + server** | `http` list is non-empty | Allocate an ephemeral port, start the program in background with that port as its last CLI arg, wait for the port, send each HTTP check, capture stdout for `durationMs` (default 3s; ends early on exit), then stop. |
 | **Background** | `background: true` | Start binary in background, capture stdout for `durationMs` or `timeoutMs`, then stop. |
 
 You do not need `background: true` when using `http`; the harness starts the server automatically.

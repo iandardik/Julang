@@ -1,6 +1,5 @@
 source: regression/input/sync-opt/unilateral-arg-owner.jul
-tags: [sync-opt, sync-opt-parity]
-compileTwiceWithDisableOpt: true
+tags: [sync-opt]
 programs:
   - name: UnilateralArgOwner
     run:

@@ -14,10 +14,6 @@ data class CaseFile(
     val expectBinaries: Boolean = false,
     /** Extra args passed to `julayc` before the source path (e.g. `--disable-opt`). */
     val compileArgs: List<String> = emptyList(),
-    /**
-     * Legacy flag from the Kotlin/JAR era. Ignored: Go codegen has no opt-parity recompile path.
-     */
-    val compileTwiceWithDisableOpt: Boolean = false,
 )
 
 data class ProgramCase(

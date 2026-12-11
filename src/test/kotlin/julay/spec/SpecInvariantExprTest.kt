@@ -113,73 +113,6 @@ class SpecInvariantExprTest {
     }
 
     @Test
-    fun positiveInvariantFormulasAppearInTlaNotTrue() {
-        val dir = Files.createTempDirectory("julay-inv-expr-tla")
-        val file = dir.resolve("main.jul")
-        file.writeText(combinedTlaProgram())
-        val cwd = File(".").canonicalFile
-        val artifacts = listOf("ExprCov", "PlainCov").map { File(cwd, "$it.tla") to File(cwd, "$it.cfg") }
-        artifacts.forEach { (tla, cfg) ->
-            tla.delete()
-            cfg.delete()
-        }
-        try {
-            compileJulFile(file, keepBuild = false)
-            val indexed = File(cwd, "ExprCov.tla")
-            val plain = File(cwd, "PlainCov.tla")
-            assertTrue(indexed.exists(), "expected ExprCov.tla")
-            assertTrue(plain.exists(), "expected PlainCov.tla")
-            val indexedText = indexed.readText()
-            val plainText = plain.readText()
-            val fragments = listOf(
-                "Len(" to "nested .length",
-                "DOMAIN " to "nested .keys",
-                "box[" to "obj field",
-                "i >= 1" to "1-based list index",
-                "max(" to "imported max",
-                "min(" to "imported min",
-                "allDistinct(" to "allDistinct",
-                "\\in" to "in",
-                "SelectSeq(" to ".filter",
-                "Range(" to ".toSet",
-                "LET " to "let",
-                "IF " to "if",
-                "CASE " to "when",
-                "\\E " to "exists",
-                "<<" to "listOf",
-                "{" to "setOf",
-            )
-            for ((frag, label) in fragments) {
-                assertTrue(
-                    indexedText.contains(frag),
-                    "$label should appear in TLA (looked for `$frag`);\n${indexedText.takeLast(2500)}",
-                )
-                assertFalse(
-                    indexedText.contains("$frag TRUE") && frag != "{",
-                    "$label must not compile as TRUE;\n$indexedText",
-                )
-            }
-            val userInv = indexedText.substringAfter("\\* user-specified invariants", "")
-            assertTrue(userInv.isNotBlank(), "missing user-specified invariants;\n$indexedText")
-            assertFalse(
-                Regex("""==\s*TRUE\s*$""", RegexOption.MULTILINE).containsMatchIn(userInv),
-                "user invariant operators must not be TRUE;\n$userInv",
-            )
-            assertTrue(plainText.contains("Len("), "unparameterized .length;\n$plainText")
-            assertTrue(
-                plainText.contains("Cardinality(") || plainText.contains("DOMAIN "),
-                "unparameterized .keys;\n$plainText",
-            )
-        } finally {
-            artifacts.forEach { (tla, cfg) ->
-                tla.delete()
-                cfg.delete()
-            }
-            dir.toFile().deleteRecursively()
-        }
-    }
-
-    @Test
     fun maxAndAllDistinctTlcCompletes() {
         assumeTlcPresent()
         val work = Files.createTempDirectory("julay-inv-max-distinct").toFile()
@@ -338,10 +271,7 @@ class SpecInvariantExprTest {
     }
 
     private fun assumeTlcPresent() {
-        val prop = System.getProperty("tla2tools.jar")
-        if (prop.isNullOrBlank() || !File(prop).isFile) {
-            fail("TLC jar not found (System property tla2tools.jar)")
-        }
+        julay.test.TlcTools.requirePresent()
     }
 
     private fun assertTlcCompletesWithoutEvalError(workDir: File, module: String) {

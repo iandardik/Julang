@@ -82,6 +82,16 @@ tasks.test {
     dependsOn(tasks.shadowJar)
     dependsOn(downloadTla2tools)
     systemProperty("tla2tools.jar", tla2toolsJar.get().asFile.absolutePath)
+    doFirst {
+        val jar = tla2toolsJar.get().asFile
+        if (!jar.isFile || jar.length() == 0L) {
+            throw GradleException(
+                "TLC/tla2tools not found where expected: ${jar.absolutePath}. " +
+                    "Refusing to run the test suite. " +
+                    "Run ./gradlew downloadTla2tools (network required) and retry.",
+            )
+        }
+    }
 }
 
 tasks.register("writeRuntimeClasspath") {
