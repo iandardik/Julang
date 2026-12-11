@@ -4,6 +4,8 @@
 
 `Boolean`, `Int`, `Real`, `String`, with literals `true` / `false`, integers, reals, and `"strings"`.
 
+Integer division `/` truncates toward zero. Integer remainder `%` is `a - (a / b) * b`, so a nonzero remainder has the sign of the dividend. For example, `(-5) / 3` is `-1`, and `(-5) % 3` is `-2`. Both operators require a nonzero divisor.
+
 ## Collections
 
 `List<T>`, `Map<K, V>`, and `Set<T>` — literals, operators, indexing, updates, methods, and lambdas: [Collections](collections.md).

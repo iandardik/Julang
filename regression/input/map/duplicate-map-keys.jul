@@ -1,0 +1,40 @@
+import julay.typelib.pair.Pair
+import julay.funlib.mapOf
+import julay.funlib.println
+import julay.funlib.exitProgram
+
+fun returnedEntry(prefix : String) : Pair<String, Int> = (prefix + "y") to 4
+
+static proc DuplicateMapKeys {
+    var saved : Pair<String, Int>
+    var table : Map<String, Int>
+    var ready : Boolean
+
+    constructor initially(args : List<String>) {
+        transit:
+            saved := "xy" to 3
+            table := mapOf()
+            ready := false
+    }
+
+    internal transition populate() {
+        guard: ~ready
+        transit:
+            table := mapOf("literal" to 1, saved, "other" to 5, returnedEntry("x"), "literal" to 2)
+            ready := true
+    }
+
+    internal transition finish() {
+        guard: ready
+        after:
+            println("literal=" + table["literal"])
+            println("computed=" + table["xy"])
+            println("other=" + table["other"])
+            exitProgram(0)
+    }
+}
+
+invariant LastEntryWins := DuplicateMapKeys.ready =>
+    (DuplicateMapKeys.table["literal"] = 2 & DuplicateMapKeys.table["xy"] = 4 & DuplicateMapKeys.table["other"] = 5)
+spec DuplicateMapKeysSpec := DuplicateMapKeys |= LastEntryWins
+compile DuplicateMapKeys, DuplicateMapKeysSpec

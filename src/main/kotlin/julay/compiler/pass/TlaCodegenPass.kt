@@ -80,6 +80,19 @@ internal object TlaSymbolTypes {
     }
 }
 
+private enum class TlaIntOperator(val tlaName: String) {
+    // TLA+ allows a leading digit; Julay identifiers cannot collide with these names.
+    QUOTIENT("0JulayIntQuotient"),
+    REMAINDER("0JulayIntRemainder");
+
+    fun reference(): String {
+        usedTlaIntOperators.get()?.add(this)
+        return tlaName
+    }
+}
+
+private val usedTlaIntOperators = ThreadLocal<MutableSet<TlaIntOperator>>()
+
 fun compileSpecToTla(
     spec: SpecNode,
     ast: RootNode,
@@ -373,6 +386,7 @@ fun tlaCodegenPass(
         }
     }
     TlaSymbolTypes.set(symbolTypes)
+    usedTlaIntOperators.set(mutableSetOf())
     try {
         return emitProjectedTla(
             moduleName = moduleName,
@@ -397,6 +411,7 @@ fun tlaCodegenPass(
             omitCfgLiveness = ag?.isExplicitAngleAg() == true,
         )
     } finally {
+        usedTlaIntOperators.remove()
         TlaFieldProjection.set(TlaRelevantFields.IDENTITY)
         TlaLiteralDomainProjection.set(TlaLiteralDomains.NONE)
         TlaEmitOpts.set(TlaOptConfig.ALL_ON)
@@ -990,6 +1005,7 @@ private fun emitProjectedTla(
     } else {
         "\n" + actions.joinToString("\n") { "  \\/ ${it.nextDisjunct()}" }
     }
+    val intOperatorDefs = emitIntOperatorDefs(usedTlaIntOperators.get().orEmpty(), funReservedNames)
 
     val tla = buildString {
         appendLine("---- MODULE $moduleName ----")
@@ -999,7 +1015,7 @@ private fun emitProjectedTla(
         append(varsLine)
         appendLine("vars == $varsTuple")
         appendLine()
-        val hasTlaHelpers = needsBoundedSeq || needsRangeOperator || needsSetToSeqOperator
+        val hasTlaHelpers = needsBoundedSeq || needsRangeOperator || needsSetToSeqOperator || intOperatorDefs.isNotEmpty()
         if (hasTlaHelpers) {
             appendLine("\\* TLA+ helpers")
             if (needsBoundedSeq) {
@@ -1012,6 +1028,10 @@ private fun emitProjectedTla(
             }
             if (needsSetToSeqOperator) {
                 appendLine(setToSeqOperatorDef!!)
+                appendLine()
+            }
+            intOperatorDefs.forEach { def ->
+                appendLine(def)
                 appendLine()
             }
         }
@@ -5082,6 +5102,47 @@ internal fun allocTlaName(preferred: String, taken: MutableSet<String>): String 
     return name
 }
 
+private fun emitIntOperatorDefs(used: Set<TlaIntOperator>, reservedNames: Set<String>): List<String> {
+    if (used.isEmpty()) return emptyList()
+    val taken = reservedNames.toMutableSet()
+    val a = allocTlaName("dividend", taken)
+    val b = allocTlaName("divisor", taken)
+    val positiveDivisor = allocTlaName("positiveDivisor", taken)
+    val floor = allocTlaName("floorQuotient", taken)
+    val candidate = allocTlaName("candidate", taken)
+    val truncated = allocTlaName("truncatedQuotient", taken)
+    val quotient = TlaIntOperator.QUOTIENT.tlaName
+    val remainder = TlaIntOperator.REMAINDER.tlaName
+    val annotation = apalacheTypeComment("(Int, Int) => Int")
+    return buildList {
+        // TLC and Apalache agree on floor division for positive divisors. Compare negative
+        // magnitudes first so the minimum integer as a divisor never needs to be negated.
+        // For a negative dividend, floor + 1 has a representable product with the divisor.
+        add(listOfNotNull(annotation, """
+            $quotient($a, $b) ==
+              IF $b < 0 /\ $a = $b THEN 1
+              ELSE IF $b < 0 /\ (IF $a > 0 THEN -$a ELSE $a) > $b THEN 0
+              ELSE LET $positiveDivisor == IF $b < 0 THEN -$b ELSE $b
+                       $floor == $a \div $positiveDivisor
+                       $truncated ==
+                         IF $a < 0 /\ $positiveDivisor > 0
+                         THEN LET $candidate == $floor + 1
+                              IN IF ($a - ($candidate * $positiveDivisor)) + $positiveDivisor = 0
+                                 THEN $floor ELSE $candidate
+                         ELSE $floor
+                   IN IF $b < 0 THEN -$truncated ELSE $truncated
+        """.trimIndent()).joinToString("\n"))
+        if (TlaIntOperator.REMAINDER in used) {
+            // Still evaluate the dividend for unit divisors, but avoid the quotient overflow at min / -1.
+            add(listOfNotNull(annotation, """
+                $remainder($a, $b) ==
+                  IF $b = 1 \/ $b = -1 THEN $a - $a
+                  ELSE $a - ($quotient($a, $b) * $b)
+            """.trimIndent()).joinToString("\n"))
+        }
+    }
+}
+
 /** One transit-scoped let to wrap around later assign conjuncts. */
 internal data class TransitLetEmit(
     val tlaName: String,
@@ -6392,9 +6453,9 @@ internal fun exprToTla(
                 }
                 "[__k \\in {} |-> $valDefault]"
             } else {
-                // TLC `:>` / `@@` (EXTENDS TLC).
+                // TLC `@@` prefers the left operand. Merge later Julay entries first.
                 val taken = (argNames + bareStateVars + reservedNames + stateVarNames.values + symbolOverrides.values).toMutableSet()
-                expr.entries.joinToString(" @@ ") { entry ->
+                val entries = expr.entries.map { entry ->
                     val operands = entry.inlinePairOperands()
                     if (operands != null) {
                         val (key, value) = operands
@@ -6404,6 +6465,7 @@ internal fun exprToTla(
                         "(LET $pairName == ${rec(entry, prec = PREC_BOTTOM)} IN ($pairName.first :> $pairName.second))"
                     }
                 }
+                entries.asReversed().joinToString(" @@ ")
             }
         }
         is MethodCallExprNode -> {
@@ -6547,6 +6609,12 @@ internal fun exprToTla(
             "($inner)"
         }
         is BinaryOpExprNode -> {
+            fun intArithmetic(operator: TlaIntOperator): String {
+                val name = operator.reference()
+                val left = rec(expr.lhsOperand(), "$linePrefix$name(", PREC_BOTTOM)
+                val right = rec(expr.rhsOperand(), "$linePrefix$name($left, ", PREC_BOTTOM)
+                return "$name($left, $right)"
+            }
             fun bin(mid: String, prec: Int, rightPrec: Int = prec): String {
                 val needParen = prec < parentPrec
                 val open = if (needParen) "(" else ""
@@ -6670,7 +6738,12 @@ internal fun exprToTla(
                     }
                 }
                 "*" -> bin(" * ", PREC_MUL)
-                "/" -> bin(" \\div ", PREC_MUL)
+                "/" -> if (expr.getType() is IntType) {
+                    intArithmetic(TlaIntOperator.QUOTIENT)
+                } else {
+                    bin(" \\div ", PREC_MUL)
+                }
+                "%" -> intArithmetic(TlaIntOperator.REMAINDER)
                 else -> bin(" ${expr.op()} ", PREC_REL)
             }
         }

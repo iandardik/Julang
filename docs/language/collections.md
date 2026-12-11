@@ -149,6 +149,7 @@ single := mapOf(entry)
 ```
 
 `mapOf` takes zero or more pairs with matching key and value types. A [pair](types-and-expressions.md#pairs) can be stored in a variable or returned by a function. The `Pair` import is only required when you name the type, as in the declaration of `entry` above.
+If more than one pair has the same key, the last pair supplies the value. For example, `mapOf("a" to 1, "a" to 2)["a"]` returns `2`.
 
 ### Operators and membership
 
