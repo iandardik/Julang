@@ -1,4 +1,4 @@
-source: regression/input/oclass/field-access2.jul
+source: regression/input/record/field-access2.jul
 programs:
   - name: FieldAccessTest2
     run:

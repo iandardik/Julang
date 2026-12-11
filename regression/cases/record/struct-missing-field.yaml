@@ -1,4 +1,4 @@
-source: regression/input/oclass/oclass-struct-missing-field.jul
+source: regression/input/record/struct-missing-field.jul
 expectCompileFailure: true
 expectCompileOutputContains:
   - "Obj literal for \"Point\" is missing fields: [y]"

@@ -1,4 +1,4 @@
-source: regression/input/oclass/whole-assign.jul
+source: regression/input/record/whole-assign.jul
 programs:
   - name: WholeAssignTest
     run:

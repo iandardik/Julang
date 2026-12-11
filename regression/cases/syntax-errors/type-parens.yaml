@@ -1,4 +1,4 @@
-source: regression/input/syntax-errors/oclass-parens.jul
+source: regression/input/syntax-errors/type-parens.jul
 expectCompileFailure: true
 expectCompileOutputContains:
   - "Object values use braces: Message { field := ... }, not Message(...)"

@@ -1,4 +1,4 @@
-source: regression/input/oclass/nested-partial-field.jul
+source: regression/input/record/nested-partial-field.jul
 programs:
   - name: NestedPartialFieldTest
     run:

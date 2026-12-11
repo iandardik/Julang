@@ -1,7 +1,7 @@
-source: regression/input/sync-opt/eq-only-string-oclass.jul
+source: regression/input/sync-opt/eq-only-string-record.jul
 tags: [sync-opt]
 programs:
-  - name: EqOnlyStringOclass
+  - name: EqOnlyStringRecord
     run:
       timeoutMs: 60000
       expectStdoutContains:

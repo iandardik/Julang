@@ -12,7 +12,7 @@ type Point {
 /*
  * Membership (`in`) with obj LHS against Set, List, and Map.
  */
-static proc SetOclassInDemo {
+static proc SetRecordInDemo {
     var s : Set<Point>
     var xs : List<Point>
     var m : Map<Point, Int>
@@ -65,6 +65,6 @@ static proc SetOclassInDemo {
     }
 }
 
-proc SetOclassInTest := SetOclassInDemo
+proc SetRecordInTest := SetRecordInDemo
 
-compile SetOclassInTest
+compile SetRecordInTest

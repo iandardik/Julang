@@ -1,4 +1,4 @@
-source: regression/input/syntax-errors/oclass-parens-assign.jul
+source: regression/input/syntax-errors/type-parens-assign.jul
 expectCompileFailure: true
 expectCompileOutputContains:
   - "Object values use braces: Point { field := ... }, not Point(...)"

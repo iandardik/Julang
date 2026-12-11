@@ -1,4 +1,4 @@
-source: regression/input/oclass/two-point-vars.jul
+source: regression/input/record/two-point-vars.jul
 programs:
   - name: TwoPointVarsTest
     run:

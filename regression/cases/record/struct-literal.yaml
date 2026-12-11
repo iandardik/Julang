@@ -1,4 +1,4 @@
-source: regression/input/oclass/struct-literal.jul
+source: regression/input/record/struct-literal.jul
 programs:
   - name: ObjClassLiteralTest
     run:

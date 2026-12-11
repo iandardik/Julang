@@ -237,4 +237,4 @@ Collection methods (`.filter`, `.map`, `.fold`, `.toSet`, `.toList`, `.remove`),
 - [Reference](reference.md)
 - [Collections](collections.md)
 - [Standard library](standard-library.md) — funlib catalog including `map`
-- Regression coverage under [`regression/input/list/`](../../regression/input/list/), [`map/`](../../regression/input/map/), [`set/`](../../regression/input/set/), [`record` fixtures](../../regression/input/oclass/), [`expr/`](../../regression/input/expr/)
+- Regression coverage under [`regression/input/list/`](../../regression/input/list/), [`map/`](../../regression/input/map/), [`set/`](../../regression/input/set/), [`record` fixtures](../../regression/input/record/), [`expr/`](../../regression/input/expr/)

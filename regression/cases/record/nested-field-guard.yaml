@@ -1,4 +1,4 @@
-source: regression/input/oclass/nested-field-guard.jul
+source: regression/input/record/nested-field-guard.jul
 programs:
   - name: NestedFieldGuardTest
     run:

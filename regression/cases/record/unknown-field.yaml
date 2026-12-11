@@ -1,4 +1,4 @@
-source: regression/input/oclass/oclass-unknown-field.jul
+source: regression/input/record/unknown-field.jul
 expectCompileFailure: true
 expectCompileOutputContains:
   - "Unknown field \"z\" on type Point"

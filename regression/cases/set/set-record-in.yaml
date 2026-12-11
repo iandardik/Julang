@@ -1,0 +1,8 @@
+source: regression/input/set/set-record-in.jul
+programs:
+  - name: SetRecordInTest
+    run:
+      timeoutMs: 60000
+      args:
+        - "cli"
+      expectStdout: regression/expected/set-set-record-in.stdout

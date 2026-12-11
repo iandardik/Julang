@@ -1,4 +1,4 @@
-source: regression/input/oclass/partial-field-y.jul
+source: regression/input/record/partial-field-y.jul
 programs:
   - name: PartialFieldYTest
     run:

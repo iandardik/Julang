@@ -1,4 +1,4 @@
-source: regression/input/type-errors/oclass-as-fun-call.jul
+source: regression/input/type-errors/type-as-fun-call.jul
 expectCompileFailure: true
 expectCompileOutputContains:
   - "\"Point\" is a type, not a function"

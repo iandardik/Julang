@@ -1,4 +1,4 @@
-source: regression/input/oclass/literal-equality.jul
+source: regression/input/record/literal-equality.jul
 programs:
   - name: LiteralEqualityTest
     run:
