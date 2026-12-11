@@ -1764,7 +1764,7 @@ private fun typeOkMapConjunct(
 /**
  * Pointwise list TypeOK (like sparse maps). Avoids `var \in BoundedSeq(S, MaxListLen)`,
  * which TLC may fully construct and reject when |S|^MaxListLen exceeds 1e6.
- * Length is bounded by StateConstraint's `Cardinality(DOMAIN) <= MaxListLen`.
+ * Length is bounded by StateConstraint's `Len(...) <= MaxListLen`.
  */
 private fun typeOkListConjunct(
     name: String,
@@ -1869,9 +1869,9 @@ private fun appendStateConstraint(
             val body = when {
                 dual ->
                     "\\A $binder \\in $domain, $instBinder \\in $instDomain : " +
-                        "Cardinality(DOMAIN $varName[$binder][$instBinder]) <= MaxListLen"
-                single -> "\\A $binder \\in $domain : Cardinality(DOMAIN $varName[$binder]) <= MaxListLen"
-                else -> "Cardinality(DOMAIN $varName) <= MaxListLen"
+                        "Len($varName[$binder][$instBinder]) <= MaxListLen"
+                single -> "\\A $binder \\in $domain : Len($varName[$binder]) <= MaxListLen"
+                else -> "Len($varName) <= MaxListLen"
             }
             parts += "/\\ $body"
         }
@@ -4502,7 +4502,7 @@ private fun exprIsMapTyped(expr: ExprNode): Boolean = try {
 private fun tlaLengthOf(baseRendered: String, baseExpr: ExprNode): String {
     val ty = try { baseExpr.getType() } catch (_: RuntimeException) { null }
     return when {
-        ty is ListType -> "Cardinality(DOMAIN $baseRendered)"
+        ty is ListType -> "Len($baseRendered)"
         ty is StringType -> "Len($baseRendered)"
         ty is SetType -> "Cardinality($baseRendered)"
         ty is MapType -> "Cardinality(DOMAIN $baseRendered)"
@@ -4518,7 +4518,7 @@ private fun tlaLengthOfType(baseRendered: String, type: Type?): String =
         type is SetType || type is DomainType -> "Cardinality($baseRendered)"
         type is ObjClassType && TlaOpaqueIndexSort.isOpaque(type) -> "Cardinality($baseRendered)"
         type is MapType -> "Cardinality(DOMAIN $baseRendered)"
-        type is StringType -> "Len($baseRendered)"
+        type is ListType || type is StringType -> "Len($baseRendered)"
         else -> "Cardinality(DOMAIN $baseRendered)"
     }
 

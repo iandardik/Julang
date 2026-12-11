@@ -1,0 +1,64 @@
+import julay.funlib.exitProgram
+
+type Point {
+    x : Int
+    y : Int
+}
+
+static proc Worker {
+    var pos : Point
+    var count : Int
+
+    constructor initially(args : List<String>) {
+        transit:
+            count := 0
+            pos := Point { x := 0, y := 0 }
+    }
+
+    internal transition moveSomewhere(newPos : Point) {
+        guard:
+            & count = 0
+            & newPos.x = 1
+            & newPos.y = 1
+        transit:
+            pos := newPos
+            count := 1
+    }
+
+    internal transition moveUp(newPos : Point) {
+        guard:
+            & count = 1
+            & newPos.y = 9
+        transit:
+            pos.y := newPos.y
+            count := 2
+    }
+
+    internal transition moveLeft(newPos : Point) {
+        guard:
+            & count = 2
+            & newPos.x = -3
+        transit:
+            pos.x := newPos.x
+            count := 3
+    }
+
+    internal transition confirm() {
+        guard:
+            & count = 3
+            & pos.x = -3
+            & pos.y = 9
+        transit:
+            count := 4
+    }
+
+    internal transition exitSystem() {
+        guard: count = 4
+        after:
+            exitProgram(0)
+    }
+}
+
+proc FieldAccessTest2 := Worker
+
+compile FieldAccessTest2

@@ -321,9 +321,8 @@ private fun emitConstructor(
     val bound = computeBoundArgs(ctor)
     for (arg in ctor.action.args) {
         if (arg.name in bound.equalityBound) {
-            val rhs = findEqualityRhs(ctor, arg.name) ?: continue
+            val rhsGo = equalityBoundArgGo(ctor, arg.name, ctx) ?: continue
             // Materialize if needed — usually the param itself
-            val rhsGo = rhs.toGoString(ctx)
             if (rhsGo != arg.name.toGoSafeIdent()) {
                 sb.appendLine("\t${arg.name.toGoSafeIdent()} := $rhsGo")
             }
@@ -542,9 +541,9 @@ private fun emitRunLoop(
                             argBindings[arg] = local
                         }
                         arg in bound.equalityBound -> {
-                            val rhs = findEqualityRhs(decl, arg) ?: continue
                             val eqCtx = recvCtx.copy(argBindings = argBindings.toMap())
-                            sb.appendLine("\t\t\t$local := ${rhs.toGoString(eqCtx)}")
+                            val rhsGo = equalityBoundArgGo(decl, arg, eqCtx) ?: continue
+                            sb.appendLine("\t\t\t$local := $rhsGo")
                             sb.appendLine("\t\t\t_ = $local")
                             argBindings[arg] = local
                         }
@@ -599,24 +598,27 @@ private fun emitEnablementLocals(
 
     // Equality bindings are often body/index expressions that panic on OOB. Only evaluate
     // them at enablement when the residual guard still mentions those args; otherwise the
-    // fire path rebinds via [emitLocalArgRebind] after the residual has passed.
+    // fire path rebinds via localCaseArgBindings after the residual has passed.
+    // Action lets are likewise deferred unless the residual (or membership predicate) needs them.
     val residualNeedsEq = eqArgs.any { arg ->
         residualMentionsArg(decl, bound, arg, skipMembershipOf = emptySet())
     }
-    var bindCtx = ctx
-    run {
-        val (letCode, withLets) = emitActionLetBindings(decl, bindCtx, indent = "\t\t")
-        sb.append(letCode)
-        bindCtx = withLets
+    val residualNeedsLets = decl.actionLets.any { let ->
+        !let.name.isDiscardBinding() &&
+            residualMentionsArg(decl, bound, let.name, skipMembershipOf = emptySet())
     }
-    if (residualNeedsEq) {
-        for (arg in eqArgs) {
-            val rhs = findEqualityRhs(decl, arg) ?: continue
-            val local = "${arg.toGoSafeIdent()}_$safe"
-            sb.appendLine("\t\t$local := ${rhs.toGoString(bindCtx)}")
-            sb.appendLine("\t\t_ = $local")
-            bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
-        }
+    var bindCtx = ctx
+    if (residualNeedsLets || residualNeedsEq) {
+        val eqToBind = if (residualNeedsEq || residualNeedsLets) eqArgs else emptyList()
+        bindCtx = emitOrderedEqArgsAndActionLets(
+            decl = decl,
+            safe = safe,
+            eqArgs = eqToBind,
+            ctx = bindCtx,
+            sb = sb,
+            indent = "\t\t",
+            emitLets = residualNeedsLets,
+        )
     }
     // Membership: nested ChooseUniformFiltered (single arg first; multi-arg cartesian later)
     if (memArgs.size == 1) {
@@ -710,45 +712,41 @@ private fun emitSenderEnablement(
     sb.appendLine("\t\tvar ch_send_$safe chan msg_$chanId = nil")
     sb.appendLine("\t\tvar payload_$safe msg_$chanId")
     var bindCtx = ctx
-    run {
-        val (letCode, withLets) = emitActionLetBindings(decl, bindCtx, indent = "\t\t")
-        sb.append(letCode)
-        bindCtx = withLets
-    }
     val scoped = senderScopedArgBindings(decl, dir, safe)
+    // Membership first (independent of action lets / equality), then eq+lets in dep order.
     for (arg in dir.senderBoundArgs) {
+        if (arg !in bound.membershipBound) continue
         val local = scoped.getValue(arg)
-        when {
-            arg in bound.equalityBound -> {
-                val rhs = findEqualityRhs(decl, arg)!!
-                sb.appendLine("\t\t$local := ${rhs.toGoString(bindCtx)}")
-                bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
-            }
-            arg in bound.membershipBound -> {
-                val setExpr = findMembershipSet(decl, arg)!!
-                val setGo = setExpr.toGoString(bindCtx)
-                val elemTy = elementTypeOfCollection(setExpr)?.toGoTypeString() ?: "any"
-                val predCtx = bindCtx.withArgBindings(mapOf(arg to "__cand"))
-                val pred = residualGuardGo(decl, bound, predCtx, skipMembershipOf = setOf(arg))
-                sb.appendLine(
-                    "\t\t$local, ok_${safe}_$arg := julay.ChooseUniformFiltered(" +
-                        "${collectionElementsGo(setExpr, setGo)}, func(__cand $elemTy) bool {",
-                )
-                sb.appendLine("\t\t\treturn ($pred)")
-                sb.appendLine("\t\t})")
-                sb.appendLine("\t\t_ = ok_${safe}_$arg")
-                bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
-            }
-        }
+        val setExpr = findMembershipSet(decl, arg)!!
+        val setGo = setExpr.toGoString(bindCtx)
+        val elemTy = elementTypeOfCollection(setExpr)?.toGoTypeString() ?: "any"
+        val predCtx = bindCtx.withArgBindings(mapOf(arg to "__cand"))
+        val pred = residualGuardGo(decl, bound, predCtx, skipMembershipOf = setOf(arg))
+        sb.appendLine(
+            "\t\t$local, ok_${safe}_$arg := julay.ChooseUniformFiltered(" +
+                "${collectionElementsGo(setExpr, setGo)}, func(__cand $elemTy) bool {",
+        )
+        sb.appendLine("\t\t\treturn ($pred)")
+        sb.appendLine("\t\t})")
+        sb.appendLine("\t\t_ = ok_${safe}_$arg")
+        bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
     }
-    // Args both sides bind by equality stay local to each side; the body may still read them.
+    val senderEq = dir.senderBoundArgs.filter { it in bound.equalityBound }
     val localEq = decl.action.args.map { it.name }
         .filter { it !in dir.senderBoundArgs && it !in dir.replyArgs && it in bound.equalityBound }
-    for (arg in localEq) {
-        val local = scoped.getValue(arg)
-        val rhs = findEqualityRhs(decl, arg) ?: continue
-        sb.appendLine("\t\t$local := ${rhs.toGoString(bindCtx)}")
-        sb.appendLine("\t\t_ = $local")
+    val eqBindings = LinkedHashMap<String, String>()
+    bindCtx = emitOrderedEqArgsAndActionLets(
+        decl = decl,
+        safe = safe,
+        eqArgs = senderEq + localEq,
+        ctx = bindCtx,
+        sb = sb,
+        indent = "\t\t",
+        emitLets = true,
+        outBindings = eqBindings,
+    )
+    // Prefer scoped names from [senderScopedArgBindings] (same as actionScopedGoIdent).
+    for ((arg, local) in eqBindings) {
         bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
     }
     // Reply args must not appear in residual guards (direction analysis rejects that).
@@ -794,7 +792,7 @@ private fun emitReceiverEnablement(
 
 /**
  * Equality args are rebound in the select case; membership args keep the
- * enablement-time locals (`arg_action`). Both use [actionScopedGoIdent].
+ * enablement-time locals (`arg_<name>_<action>`). Both use [actionScopedGoIdent].
  */
 /** Returns arg bindings and any action-let bindings already emitted into [sb]. */
 private fun localCaseArgBindings(
@@ -806,22 +804,128 @@ private fun localCaseArgBindings(
     val bound = computeBoundArgs(decl)
     val bindings = LinkedHashMap<String, String>()
     var ctx = GoEmitCtx(stateVars = stateVars)
-    val (actionLetCode, ctxWithLets) = emitActionLetBindings(decl, ctx, indent = "\t\t\t")
-    sb.append(actionLetCode)
-    ctx = ctxWithLets
+    // Membership locals already exist from enablement — register names first.
     for (arg in decl.action.args.map { it.name }) {
-        if (arg in bound.equalityBound) {
-            val rhs = findEqualityRhs(decl, arg) ?: continue
+        if (arg in bound.membershipBound) {
             val local = actionScopedGoIdent(arg, safe)
-            sb.appendLine("\t\t\t$local := ${rhs.toGoString(ctx)}")
-            sb.appendLine("\t\t\t_ = $local")
             bindings[arg] = local
             ctx = ctx.withArgBindings(mapOf(arg to local))
-        } else if (arg in bound.membershipBound) {
-            bindings[arg] = actionScopedGoIdent(arg, safe)
         }
     }
+    val eqArgs = decl.action.args.map { it.name }.filter { it in bound.equalityBound }
+    ctx = emitOrderedEqArgsAndActionLets(
+        decl = decl,
+        safe = safe,
+        eqArgs = eqArgs,
+        ctx = ctx,
+        sb = sb,
+        indent = "\t\t\t",
+        emitLets = true,
+        outBindings = bindings,
+    )
     return bindings to ctx.letBindings
+}
+
+/**
+ * Bind equality args and action lets in dependency order: an equality RHS may mention an
+ * action let, and an action let may mention equality-bound args (e.g. `let o := owners[key]`).
+ */
+private fun emitOrderedEqArgsAndActionLets(
+    decl: ActionDecl,
+    safe: String,
+    eqArgs: List<String>,
+    ctx: GoEmitCtx,
+    sb: StringBuilder,
+    indent: String,
+    emitLets: Boolean,
+    outBindings: MutableMap<String, String>? = null,
+): GoEmitCtx {
+    var bindCtx = ctx
+    val pendingEq = eqArgs.toMutableList()
+    val pendingLets =
+        if (emitLets) {
+            decl.actionLets.mapIndexed { i, u -> i to u }.toMutableList()
+        } else {
+            mutableListOf()
+        }
+    val argNames = decl.action.args.map { it.name }.toSet()
+    val letNames = decl.actionLets.map { it.name }.filter { !it.isDiscardBinding() }.toSet()
+
+    fun ready(expr: ExprNode): Boolean {
+        for (a in argNames) {
+            if (a in bindCtx.argBindings) continue
+            if (exprReferencesSymbol(expr, a)) return false
+        }
+        for (n in letNames) {
+            if (n in bindCtx.letBindings) continue
+            if (exprReferencesSymbol(expr, n)) return false
+        }
+        return true
+    }
+
+    fun eqRhsReady(arg: String): Boolean {
+        findEqualityRhs(decl, arg)?.let { return ready(it) }
+        val fields = findFieldEqualityBindings(decl, arg)
+        if (fields.isEmpty()) return false
+        return fields.values.all { ready(it) }
+    }
+
+    var progress = true
+    while (progress) {
+        progress = false
+        val eqIter = pendingEq.iterator()
+        while (eqIter.hasNext()) {
+            val arg = eqIter.next()
+            if (!eqRhsReady(arg)) continue
+            val rhsGo = equalityBoundArgGo(decl, arg, bindCtx) ?: continue
+            val local = actionScopedGoIdent(arg, safe)
+            sb.appendLine("$indent$local := $rhsGo")
+            sb.appendLine("${indent}_ = $local")
+            bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
+            outBindings?.put(arg, local)
+            eqIter.remove()
+            progress = true
+        }
+        val letIter = pendingLets.iterator()
+        while (letIter.hasNext()) {
+            val (i, update) = letIter.next()
+            if (!update.name.isDiscardBinding() && update.name in bindCtx.letBindings) {
+                letIter.remove()
+                progress = true
+                continue
+            }
+            if (!ready(update.init)) continue
+            val bind =
+                if (update.name.isDiscardBinding()) {
+                    "__discard_al$i"
+                } else {
+                    "${update.name.toGoSafeIdent()}__al"
+                }
+            sb.appendLine("$indent$bind := ${update.init.toGoString(bindCtx)}")
+            if (update.name.isDiscardBinding()) {
+                sb.appendLine("${indent}_ = $bind")
+            } else {
+                bindCtx = bindCtx.withLet(update.name, bind)
+            }
+            letIter.remove()
+            progress = true
+        }
+    }
+    // Flush any remainder (should be rare; preserves prior best-effort emit).
+    for (arg in pendingEq) {
+        val rhsGo = equalityBoundArgGo(decl, arg, bindCtx) ?: continue
+        val local = actionScopedGoIdent(arg, safe)
+        sb.appendLine("$indent$local := $rhsGo")
+        sb.appendLine("${indent}_ = $local")
+        bindCtx = bindCtx.withArgBindings(mapOf(arg to local))
+        outBindings?.put(arg, local)
+    }
+    if (pendingLets.isNotEmpty()) {
+        val (letCode, withLets) = emitActionLetBindings(decl, bindCtx, indent = indent)
+        sb.append(letCode)
+        bindCtx = withLets
+    }
+    return bindCtx
 }
 
 private fun emitFireBody(
@@ -954,6 +1058,18 @@ private fun residualGuardGo(
 private fun unwrapParenGo(expr: ExprNode): ExprNode =
     if (expr is ParenExprNode) unwrapParenGo(expr.innerExpr()) else expr
 
+/**
+ * Go expression that materializes an equality-bound arg: whole-arg RHS, or an object
+ * literal rebuilt from field-path equations (`arg.x = …`).
+ */
+private fun equalityBoundArgGo(decl: ActionDecl, arg: String, ctx: GoEmitCtx): String? {
+    findEqualityRhs(decl, arg)?.let { return it.toGoString(ctx) }
+    val fieldBindings = findFieldEqualityBindings(decl, arg)
+    if (fieldBindings.isEmpty()) return null
+    val ty = decl.action.args.firstOrNull { it.name == arg }?.type as? ObjClassType ?: return null
+    return materializeObjFromFieldBindings(ty, fieldBindings, prefix = emptyList(), ctx)
+}
+
 private fun findEqualityRhs(decl: ActionDecl, arg: String): ExprNode? {
     for (g in decl.guards) {
         for (c in collectGuardConjuncts(g)) {
@@ -961,16 +1077,95 @@ private fun findEqualityRhs(decl: ActionDecl, arg: String): ExprNode? {
             if (e is BinaryOpExprNode && e.op() == "=") {
                 val lhs = unwrapParenGo(e.lhsOperand())
                 val rhs = unwrapParenGo(e.rhsOperand())
-                if ((lhs as? SymbolValueExprNode)?.symbol == arg) {
+                if (equalityArgSymbol(lhs) == arg) {
                     return c.letEnv.entries.fold(rhs) { acc, (n, r) -> substituteExpr(acc, n, r) }
                 }
-                if ((rhs as? SymbolValueExprNode)?.symbol == arg) {
+                if (equalityArgSymbol(rhs) == arg) {
                     return c.letEnv.entries.fold(lhs) { acc, (n, r) -> substituteExpr(acc, n, r) }
                 }
+            }
+            // Disjunctive / if binding: same analysis as ChannelDirectionPass.computeBoundArgs.
+            val argNames = decl.action.args.map { it.name }.toSet()
+            matchCaseOrIfEquality(c.expr, arg, argNames, argNames - arg)?.let { synth ->
+                val folded = c.letEnv.entries.fold(synth) { acc, (n, r) -> substituteExpr(acc, n, r) }
+                return typedCaseEqualityRhs(decl, arg, folded)
             }
         }
     }
     return null
+}
+
+private fun typedCaseEqualityRhs(decl: ActionDecl, arg: String, expr: ExprNode): ExprNode {
+    val ty = decl.action.args.firstOrNull { it.name == arg }?.type ?: return expr
+    fun stamp(e: ExprNode) {
+        when (e) {
+            is IfElseExprNode -> {
+                stamp(e.thenExpr())
+                stamp(e.elseExpr())
+                e.setInferredType(TypePassType.Inferred(ty))
+            }
+            else -> Unit
+        }
+    }
+    stamp(expr)
+    return expr
+}
+
+/** Whole-arg symbol on an equality side, after peeling `arg + ""` / `"" + arg`. */
+private fun equalityArgSymbol(expr: ExprNode): String? =
+    (unwrapEmptyStringConcat(expr) as? SymbolValueExprNode)?.symbol
+
+/**
+ * Field-path equality bindings for [arg]: `arg.x = rhs`, `arg.a.b = rhs`, etc.
+ * Path keys are the field segments under [arg].
+ */
+private fun findFieldEqualityBindings(decl: ActionDecl, arg: String): Map<List<String>, ExprNode> {
+    val out = linkedMapOf<List<String>, ExprNode>()
+    fun consider(argSide: ExprNode, other: ExprNode, letEnv: Map<String, ExprNode>) {
+        val side = unwrapEmptyStringConcat(argSide)
+        if (side !is FieldAccessExprNode || side.baseSymbol != arg) return
+        if (side.fieldPath in out) return
+        out[side.fieldPath] = letEnv.entries.fold(other) { acc, (n, r) -> substituteExpr(acc, n, r) }
+    }
+    for (g in decl.guards) {
+        for (c in collectGuardConjuncts(g)) {
+            val e = unwrapParenGo(c.expr)
+            if (e !is BinaryOpExprNode || e.op() != "=") continue
+            val lhs = unwrapParenGo(e.lhsOperand())
+            val rhs = unwrapParenGo(e.rhsOperand())
+            consider(lhs, rhs, c.letEnv)
+            consider(rhs, lhs, c.letEnv)
+        }
+    }
+    return out
+}
+
+/** Build `Type{Field: …, …}` from field-path bindings; unbound leaves use Go zeros. */
+private fun materializeObjFromFieldBindings(
+    ty: ObjClassType,
+    bindings: Map<List<String>, ExprNode>,
+    prefix: List<String>,
+    ctx: GoEmitCtx,
+): String {
+    val fields = ty.fields.joinToString(", ") { field ->
+        val path = prefix + field.name
+        val goField = field.name.toGoObjFieldIdent()
+        val value = when {
+            path in bindings -> bindings.getValue(path).toGoString(ctx)
+            field.type is ObjClassType -> {
+                val nestedTy = field.type
+                val hasNested = bindings.keys.any { it.size > path.size && it.take(path.size) == path }
+                if (hasNested) {
+                    materializeObjFromFieldBindings(nestedTy, bindings, path, ctx)
+                } else {
+                    nestedTy.goZeroLiteral()
+                }
+            }
+            else -> field.type.goZeroLiteral()
+        }
+        "$goField: $value"
+    }
+    return "${ty.name}{$fields}"
 }
 
 private fun findMembershipSet(decl: ActionDecl, arg: String): ExprNode? {

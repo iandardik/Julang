@@ -2117,6 +2117,26 @@ internal fun isEmptyStringLiteral(expr: ExprNode): Boolean =
         expr.getType() is StringType &&
         expr.literalText().isEmpty()
 
+/**
+ * Peel `e + ""` / `"" + e` string-coerce identity wrappers (and surrounding parens)
+ * so binding analysis can treat them as the underlying arg / expression.
+ */
+fun unwrapEmptyStringConcat(expr: ExprNode): ExprNode {
+    fun unwrapParen(e: ExprNode): ExprNode =
+        if (e is ParenExprNode) unwrapParen(e.innerExpr()) else e
+    var cur = unwrapParen(expr)
+    while (cur is BinaryOpExprNode && cur.op() == "+") {
+        val l = unwrapParen(cur.lhsOperand())
+        val r = unwrapParen(cur.rhsOperand())
+        cur = when {
+            isEmptyStringLiteral(l) -> unwrapParen(r)
+            isEmptyStringLiteral(r) -> unwrapParen(l)
+            else -> return cur
+        }
+    }
+    return cur
+}
+
 class LiteralValueExprNode(
     private val value : String,
     private val type : Type,

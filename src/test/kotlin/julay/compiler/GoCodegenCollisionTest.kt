@@ -123,9 +123,9 @@ class GoCodegenCollisionTest {
             compileJulFile(src, keepBuild = true)
             assertTrue(File("DupArgBind").exists(), "expected DupArgBind binary")
             val goText = readGo(buildDir)
-            // Scoped locals: key_first / key_second (not two bare `key :=` in one run).
+            // Scoped locals: arg_key_first / arg_key_second (not two bare `key :=` in one run).
             assertTrue(
-                goText.contains("key_first") && goText.contains("key_second"),
+                goText.contains("arg_key_first") && goText.contains("arg_key_second"),
                 "expected action-scoped arg locals;\n$goText",
             )
         } finally {
@@ -168,7 +168,8 @@ class GoCodegenCollisionTest {
             assertTrue(File("UnusedSvcArg").exists(), "expected UnusedSvcArg binary")
             val goText = readGo(buildDir)
             assertTrue(
-                goText.contains("_ = count_report") || goText.contains("_ = count"),
+                goText.contains("_ = arg_count_report") || goText.contains("_ = count_report") ||
+                    goText.contains("_ = count"),
                 "hub-bound service arg should be referenced or discarded;\n$goText",
             )
         } finally {
@@ -241,6 +242,134 @@ class GoCodegenCollisionTest {
             buildDir.deleteRecursively()
             File("ReplyDataGo").delete()
             File("ReplyDataGo.jar").delete()
+        }
+    }
+
+    @Test
+    fun actionLetAfterEqualityBoundArgCompiles() {
+        val dir = Files.createTempDirectory("go-let-after-arg")
+        val buildDir = File("LetAfterEqArg-jul-build")
+        try {
+            val src = dir.resolve("let_after_eq.jul")
+            src.writeText(
+                """
+                import julay.funlib.exitProgram
+                import julay.funlib.mapOf
+
+                static proc S {
+                    var owners : Map<String, String>
+                    var me : String
+                    var done : Boolean
+                    constructor initially(args : List<String>) {
+                        transit:
+                            owners := mapOf("a" to "alice")
+                            me := "bob"
+                            done := false
+                    }
+                    internal transition putIfOwner(key : String, val : Int) {
+                        let iAmOwner : Boolean := if (key in owners) { owners[key] = me } else { false }
+                        guard:
+                            ~done & key = "a" & val = 1
+                        transit:
+                            if (iAmOwner) {
+                                owners[key] := me
+                            }
+                            done := true
+                    }
+                    internal transition exitSystem() {
+                        guard: done
+                        after: exitProgram(0)
+                    }
+                }
+                proc LetAfterEqArg := S
+                compile LetAfterEqArg
+                """.trimIndent(),
+            )
+            compileJulFile(src, keepBuild = true)
+            assertTrue(File("LetAfterEqArg").exists(), "expected LetAfterEqArg binary")
+            val goText = readGo(buildDir)
+            // Equality-bound arg must be declared before the action-let that reads it.
+            val keyIdx = goText.indexOf("arg_key_putIfOwner")
+            val letIdx = goText.indexOf("iAmOwner__al")
+            assertTrue(keyIdx >= 0, "expected arg_key_putIfOwner;\n$goText")
+            assertTrue(letIdx >= 0, "expected iAmOwner__al;\n$goText")
+            assertTrue(
+                keyIdx < letIdx,
+                "bound arg must precede action-let that uses it (key@$keyIdx let@$letIdx);\n$goText",
+            )
+        } finally {
+            dir.toFile().deleteRecursively()
+            buildDir.deleteRecursively()
+            File("LetAfterEqArg").delete()
+            File("LetAfterEqArg.jar").delete()
+        }
+    }
+
+    @Test
+    fun syncHandoffArgPrefixDoesNotShadowMsgType() {
+        val dir = Files.createTempDirectory("go-arg-prefix")
+        val buildDir = File("ArgPrefixHandoff-jul-build")
+        try {
+            val src = dir.resolve("arg_prefix.jul")
+            src.writeText(
+                """
+                import julay.funlib.exitProgram
+                import julay.funlib.println
+
+                static proc S {
+                    var n : Int
+                    var done : Boolean
+                    constructor initially(args : List<String>) {
+                        transit:
+                            n := 3
+                            done := false
+                    }
+                    service transition handoff(msg : String) {
+                        guard: ~done & (msg = n + "")
+                        transit: done := true
+                        after: println("coerce " + msg)
+                    }
+                    internal transition exitSystem() {
+                        guard: done
+                        after: exitProgram(0)
+                    }
+                }
+                static proc T {
+                    constructor initially(args : List<String>) {
+                        transit:
+                    }
+                    client transition handoff(msg : String) {
+                        guard: msg = "3"
+                    }
+                }
+                proc ArgPrefixHandoff := S || T
+                compile ArgPrefixHandoff
+                """.trimIndent(),
+            )
+            compileJulFile(src, keepBuild = true)
+            assertTrue(File("ArgPrefixHandoff").exists(), "expected ArgPrefixHandoff binary")
+            val goText = readGo(buildDir)
+            assertTrue(
+                goText.contains("arg_msg_handoff"),
+                "expected arg_msg_handoff local;\n$goText",
+            )
+            assertTrue(
+                goText.contains("type msg_handoff struct"),
+                "message type msg_handoff must remain usable;\n$goText",
+            )
+            assertFalse(
+                Regex("""(?m)^\s*msg_handoff\s*:=""").containsMatchIn(goText),
+                "must not declare a local named msg_handoff;\n$goText",
+            )
+            assertTrue(
+                Regex("""payload_\w+\s*=\s*msg_handoff\{""").containsMatchIn(goText),
+                "expected payload = msg_handoff{...};\n$goText",
+            )
+        } finally {
+            dir.toFile().deleteRecursively()
+            buildDir.deleteRecursively()
+            File("ArgPrefixHandoff").delete()
+            File("ArgPrefixHandoff.jar").delete()
         }
     }
 

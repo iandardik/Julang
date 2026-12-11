@@ -378,12 +378,28 @@ fun composeAlphabets(
                     result.addAll(parentChild)
                     continue
                 }
-                // Same class never syncs. Static ordinary duplicates are an immediate error
-                // (a later service cannot redeem them). Dynamic duplicates may still meet a
-                // child of their class (covers every occurrence), so they are checked once the
-                // composition is closed ([actionShapeErrors]).
+                // Same pclass on both sides: allow unambiguous 1:1 pairing of distinct
+                // *static* occurrences (e.g. with (i) { C1[i] || C2[i] } for Counter).
+                // Dynamic same-class duplicates stay open for later shape checking.
+                // Ambiguous multi-offer static sides still error.
                 val classes = both.map { it.pclassKey }.toSet()
                 if (classes.size == 1) {
+                    val leftOne = l.singleOrNull()
+                    val rightOne = r.singleOrNull()
+                    val oneToOneStatic =
+                        hasOrdinary &&
+                            leftOne != null &&
+                            rightOne != null &&
+                            leftOne.isStatic &&
+                            rightOne.isStatic &&
+                            leftOne.occurrenceId != rightOne.occurrenceId &&
+                            leftOne.signatureCompatible(rightOne)
+                    if (oneToOneStatic) {
+                        val hiddenKey = "$scopeId#$name"
+                        result.addAll(l.map { it.copy(channelKey = hiddenKey, compositionHidden = true) })
+                        result.addAll(r.map { it.copy(channelKey = hiddenKey, compositionHidden = true) })
+                        continue
+                    }
                     if (hasOrdinary && both.any { it.isStatic }) {
                         val pclass = classes.first()
                         val sample = both[0]

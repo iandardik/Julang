@@ -1,0 +1,59 @@
+import julay.funlib.exitProgram
+
+type Point {
+    x : Int
+    y : Int
+}
+
+static proc Worker {
+    var pos : Point
+    var steps : Int
+
+    constructor initially(args : List<String>) {
+        transit:
+            steps := 0
+            pos := Point { x := 0, y := 0 }
+    }
+
+    internal transition move(newPos : Point) {
+        guard:
+            & steps = 0
+            & newPos.x = 3
+            & newPos.y = 4
+        transit:
+            pos := newPos
+            steps := 1
+    }
+
+    internal transition moveAgain(newPos : Point) {
+        guard:
+            & steps = 1
+            & newPos.x = 5
+            & newPos.y = 6
+        transit:
+            pos := newPos
+            steps := 2
+    }
+
+    internal transition verify(newPos : Point) {
+        guard:
+            & steps = 2
+            & newPos.x = 5
+            & newPos.y = 6
+            & pos.x = newPos.x
+            & pos.y = newPos.y
+        transit:
+            steps := 3
+    }
+
+    internal transition exitSystem() {
+        guard:
+            steps = 3
+        after:
+            exitProgram(0)
+    }
+}
+
+proc WholeAssignTest := Worker
+
+compile WholeAssignTest

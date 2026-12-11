@@ -294,6 +294,49 @@ class LeafSpecTest {
         )
     }
 
+    @Test
+    fun withApplySharesBinder() {
+        val cwd = java.io.File(".").absoluteFile
+        val tla = java.io.File(cwd, "Sys.tla")
+        val cfg = java.io.File(cwd, "Sys.cfg")
+        tla.delete()
+        cfg.delete()
+        val dir = Files.createTempDirectory("julay-with-share")
+        val file = dir.resolve("main.jul")
+        file.writeText(
+            """
+            type Node
+            static proc Counter {
+                var count : Int := 0
+                constructor initially(args : List<String>) { transit: count := 0 }
+                transition bump() { guard: count >= 0 transit: count := count + 1 }
+            }
+            spec C1 := Counter[x : Node] {
+                Node := { "n1", "n2" }
+            }
+            spec C2 := Counter[x : Node]
+            spec Sys := with (i : Node) { C1[i] || C2[i] }
+            compile Sys
+            """.trimIndent(),
+        )
+        try {
+            compileJulFile(file, keepBuild = false)
+            assertTrue(tla.exists(), "expected Sys.tla")
+            val text = tla.readText()
+            assertTrue(
+                text.contains("\\E i \\in Node") || text.contains("[i \\in Node"),
+                "expected shared binder i;\n$text",
+            )
+            assertTrue(
+                !text.contains("\\E i_C") && !text.contains("i_C1") && !text.contains("i_C2"),
+                "with-scope must not clash-rename binder across peers;\n$text",
+            )
+        } finally {
+            tla.delete()
+            cfg.delete()
+            dir.toFile().deleteRecursively()
+        }
+    }
 
     @Test
     fun withApplyLeafSpecDeclParamSharesBinder() {

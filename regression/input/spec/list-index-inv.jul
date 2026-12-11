@@ -1,8 +1,10 @@
+import julay.funlib.listOf
+
 type NodeSet
 
 static proc Worker {
     var log : List<String>
-    constructor initially(args : List<String>) { transit: log := args }
+    constructor initially(args : List<String>) { transit: log := listOf() }
 }
 
 invariant SameLog := forall n1 : NodeSet, forall n2 : NodeSet, forall i : Int,

@@ -1,0 +1,58 @@
+import julay.funlib.exitProgram
+
+type Point {
+    x : Int
+    y : Int
+    label : String
+}
+
+static proc Worker {
+    var pos : Point
+
+    constructor initially(args : List<String>) {
+        transit:
+            pos := Point { x := 0, y := 0, label := "" }
+    }
+
+    internal transition move(newPos : Point) {
+        guard:
+            & newPos.x = 1
+            & newPos.y = 2
+            & newPos.label = "hi"
+            & let (cur : Point := pos) {
+                cur.x = 0 & cur.y = 0
+            }
+        transit:
+            pos := let (next : Point := newPos) next
+    }
+
+    internal transition reportX(expected : Int) {
+        guard:
+            & expected = 1
+            & pos.x = expected
+        transit:
+            pos := pos
+    }
+
+    // String field access in concatenation must type as Expr<SeqSort<CharSort>>
+    // for ctx.mkConcat (otherwise Kotlin picks the BitVec overload).
+    internal transition reportLabel(msg : String) {
+        guard:
+            msg = "label:" + pos.label
+        transit:
+            pos := pos
+    }
+
+    internal transition exitSystem() {
+        guard:
+            & pos.x = 1
+            & pos.y = 2
+            & pos.label = "hi"
+        after:
+            exitProgram(0)
+    }
+}
+
+proc FieldAccessTest := Worker
+
+compile FieldAccessTest

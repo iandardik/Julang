@@ -481,6 +481,77 @@ class SpecTlaTlcSmokeTest {
     }
 
     @Test
+    fun objFieldAccessEmitsDotNotUnderscore() {
+        assumeTlcPresent()
+        val work = Files.createTempDirectory("julay-spec-objfield").toFile()
+        try {
+            val source = File("regression/input/spec/obj-field-access.jul")
+            assertTrue(source.exists(), "missing ${source.path}")
+            compileJulFile(
+                source.toPath(),
+                keepBuild = false
+            )
+            val tla = File("ObjFieldAccess.tla")
+            val cfg = File("ObjFieldAccess.cfg")
+            assertTrue(tla.exists(), "expected ObjFieldAccess.tla")
+            assertTrue(cfg.exists(), "expected ObjFieldAccess.cfg")
+            val tlaText = tla.readText()
+            assertTrue(
+                tlaText.contains("peerArg") && !tlaText.contains("peerArg.id"),
+                "unwrap-singletons: Peer arg should emit as Int without .id;\n$tlaText",
+            )
+            assertTrue(
+                !tlaText.contains("peerArg_id"),
+                "action-arg field must not use underscore peerArg_id;\n$tlaText",
+            )
+            // field-vars (default) projects sole-used peer.id → peer_id; otherwise peer[i] without .id.
+            assertTrue(
+                (tlaText.contains("peer_id") && !tlaText.contains("peer[i].id")) ||
+                    (tlaText.contains("peer[i]") && !tlaText.contains("peer[i].id")),
+                "unwrap/field-vars: peer id should not use .id select;\n$tlaText",
+            )
+            val variablesBlock = tlaText.substringAfter("VARIABLES").substringBefore("vars ==")
+            assertTrue(
+                !variablesBlock.contains("url") &&
+                    !tlaText.contains(".url") &&
+                    !tlaText.contains("url |->") &&
+                    !tlaText.contains("url:"),
+                "unread Peer.url should be omitted from TLA (aside from field-vars comments);\n$tlaText",
+            )
+            assertTrue(
+                !tlaText.contains("[id: Int]") && !tlaText.contains("[id |->"),
+                "unwrapped Peer should be Int, not a one-field record;\n$tlaText",
+            )
+            tla.copyTo(File(work, "ObjFieldAccess.tla"), overwrite = true)
+            cfg.copyTo(File(work, "ObjFieldAccess.cfg"), overwrite = true)
+            tla.delete()
+            cfg.delete()
+            assertTlcHealthyStart(work, "ObjFieldAccess")
+        } finally {
+            work.deleteRecursively()
+            File("ObjFieldAccess.tla").delete()
+            File("ObjFieldAccess.cfg").delete()
+        }
+    }
+
+    @Test
+    fun objFieldAccessOmitsUrlWithoutComparisonWarning() {
+        val source = File("regression/input/spec/obj-field-access.jul")
+        val (tlaText, warnings) = compileSpecTla(source, "ObjFieldAccess")
+        assertTrue(
+            !tlaText.contains(".url") &&
+                !tlaText.contains("url |->") &&
+                !tlaText.contains("url:") &&
+                !Regex("""(?m)^  url\b""").containsMatchIn(tlaText),
+            "unread url should be omitted (aside from field-vars comments);\n$tlaText",
+        )
+        assertTrue(
+            warnings.none { it.contains("unused-fields") },
+            "no whole-record comparison, so no unused-fields warning;\n$warnings",
+        )
+    }
+
+    @Test
     fun unusedFieldsDisableKeepsUrl() {
         val source = File("regression/input/spec/obj-field-access.jul")
         val configs = listOf(
@@ -953,6 +1024,46 @@ class SpecTlaTlcSmokeTest {
     }
 
     @Test
+    fun fieldVarsProjectsSoleUsedFieldToVarField() {
+        val source = File("regression/input/spec/field-vars-me-url.jul")
+        val (tlaText, _) = compileSpecTla(source, "FieldVarsMeUrl")
+        val initDef = tlaText.substringAfter("Init ==").substringBefore("\n\n")
+        assertTrue(
+            initDef.contains("\\* field-vars: me → me_url (omitted id)"),
+            "expected field-vars Init comment;\n$initDef",
+        )
+        assertTrue(
+            initDef.contains("me_url = [i \\in N |-> \"x\"]") ||
+                initDef.contains("me_url \\in [N -> String]"),
+            "me_url should be String-valued (literal or domain);\n$initDef",
+        )
+        val putDef = tlaText.substringAfter("put(i,").substringBefore("\n\n")
+        assertTrue(
+            !tlaText.contains("VARIABLES me,") &&
+                tlaText.contains("me_url") &&
+                putDef.contains("me_url[i]") &&
+                !putDef.contains(".url") &&
+                !putDef.contains(".id"),
+            "put should use me_url without .url/.id;\n$putDef\n$tlaText",
+        )
+        val (offText, _) = compileSpecTla(
+            source,
+            "FieldVarsMeUrl",
+            tlaOptConfig = TlaOptConfig.fromDisableTlaOptFlag("field-vars"),
+        )
+        assertTrue(
+            Regex("""(?m)^VARIABLES\n(?:\s+\w+,\n)*\s*me\b""").containsMatchIn(offText) ||
+                offText.contains("VARIABLES me,") ||
+                Regex("""VARIABLES me\b""").containsMatchIn(offText),
+            "disabling field-vars should keep me;\n$offText",
+        )
+        assertTrue(
+            !offText.contains("field-vars:"),
+            "disabled field-vars should omit Init comment;\n$offText",
+        )
+    }
+
+    @Test
     fun fieldVarsAssignOfUnwrappedObjOmitsRedundantFieldSelect() {
         val source = File("regression/input/spec/field-vars-unwrap-fun.jul")
         val (tlaText, _) = compileSpecTla(source, "FieldVarsUnwrapFun")
@@ -1309,6 +1420,81 @@ class SpecTlaTlcSmokeTest {
     }
 
     @Test
+    fun unwrapSingletonsEmitsFieldType() {
+        val source = File("regression/input/spec/obj-field-access.jul")
+        val (tlaText, _) = compileSpecTla(source, "ObjFieldAccess")
+        assertTrue(
+            !tlaText.contains("[id: Int]") && !tlaText.contains("peerArg.id") && !tlaText.contains("peer[i].id"),
+            "unwrap-singletons should drop .id and [id: Int];\n$tlaText",
+        )
+        val (offText, _) = compileSpecTla(
+            source,
+            "ObjFieldAccess",
+            // Disable field-vars too so peer stays a full record (not peer_id) when unwrap is off.
+            tlaOptConfig = TlaOptConfig.fromDisableTlaOptFlag("field-vars,unwrap-singletons"),
+        )
+        assertTrue(
+            (offText.contains("[id: Int]") || offText.contains("[id |->")) &&
+                (offText.contains("peerArg.id") || offText.contains("peer[i].id")),
+            "disabling unwrap-singletons should keep [id: Int] / .id;\n$offText",
+        )
+        assertTrue(
+            !offText.contains("url"),
+            "unused-fields should still omit url when only unwrap is disabled;\n$offText",
+        )
+    }
+
+    @Test
+    fun unusedVarsOmitsWriteOnlyGhost() {
+        val source = File("regression/input/spec/tla-unused-vars-write.jul")
+        val (tlaText, _) = compileSpecTla(source, "UnusedVarsWrite")
+        assertTrue(
+            !Regex("""(?m)^VARIABLES\n(?:\s+\w+,\n)*\s*ghost\b""").containsMatchIn(tlaText) &&
+                !tlaText.contains("ghost'"),
+            "write-only ghost should be omitted from VARIABLES/actions;\n$tlaText",
+        )
+        assertTrue(
+            tlaText.contains("omitted ghost") || tlaText.contains("unused-vars:"),
+            "unused-vars comment should mention ghost;\n$tlaText",
+        )
+        val (offText, _) = compileSpecTla(
+            source,
+            "UnusedVarsWrite",
+            tlaOptConfig = TlaOptConfig.fromDisableTlaOptFlag("unused-vars"),
+        )
+        assertTrue(
+            Regex("""(?m)^VARIABLES\n(?:\s+\w+,\n)*\s*ghost\b""").containsMatchIn(offText) ||
+                offText.contains("ghost'"),
+            "disabling unused-vars should keep ghost;\n$offText",
+        )
+    }
+
+    @Test
+    fun unusedVarsOmitsGuardOnlyReads() {
+        val source = File("regression/input/spec/tla-unused-vars-guard-only.jul")
+        val (tlaText, _) = compileSpecTla(source, "UnusedVarsGuardOnly")
+        assertTrue(
+            !Regex("""(?m)^VARIABLES\n(?:\s+\w+,\n)*\s*secret\b""").containsMatchIn(tlaText) &&
+                !tlaText.contains("secret'"),
+            "var read only in a guard-only action should be omitted from VARIABLES/actions;\n$tlaText",
+        )
+        assertTrue(
+            tlaText.contains("omitted") && tlaText.contains("secret"),
+            "unused-vars comment should mention secret;\n$tlaText",
+        )
+        val (offText, _) = compileSpecTla(
+            source,
+            "UnusedVarsGuardOnly",
+            tlaOptConfig = TlaOptConfig.fromDisableTlaOptFlag("unused-vars"),
+        )
+        assertTrue(
+            Regex("""(?m)^VARIABLES\n(?:\s+\w+,\n)*\s*secret\b""").containsMatchIn(offText) ||
+                offText.contains("secret'"),
+            "disabling unused-vars should keep secret;\n$offText",
+        )
+    }
+
+    @Test
     fun unusedVarsKeepsInvariantReads() {
         val source = File("regression/input/spec/tla-unused-vars-inv.jul")
         val (tlaText, _) = compileSpecTla(source, "UnusedVarsInv")
@@ -1391,6 +1577,108 @@ class SpecTlaTlcSmokeTest {
         } finally {
             File("NestedBoolLayout.tla").delete()
             File("NestedBoolLayout.cfg").delete()
+        }
+    }
+
+    @Test
+    fun invariantFormattingPreservesLayoutAndUserParens() {
+        val source = File("regression/input/spec/inv-layout.jul")
+        assertTrue(source.exists(), "missing ${source.path}")
+        try {
+            compileJulFile(source.toPath(), keepBuild = false)
+            val tla = File("InvLayout.tla")
+            assertTrue(tla.exists(), "expected InvLayout.tla")
+            val tlaText = tla.readText()
+            val cfgText = File("InvLayout.cfg").readText()
+            assertTrue(
+                tlaText.contains("\n\n\\* system definition\n\nInit =="),
+                "system definition should sit two blanks after funs/vars and one blank before Init;\n$tlaText",
+            )
+            assertTrue(
+                (
+                    tlaText.contains(
+                        "SpecSafety == Init /\\ [][Next]_vars\n\n\n\\* Invariants\n\n" +
+                            "\\* automatically generated invariants\n\n",
+                    ) ||
+                        tlaText.contains(
+                            "SpecSafety == Spec\n\n\n\\* Invariants\n\n" +
+                                "\\* automatically generated invariants\n\n",
+                        ) ||
+                        tlaText.contains(
+                            "Spec == Init /\\ [][Next]_vars\n\n\n\\* Invariants\n\n" +
+                                "\\* automatically generated invariants\n\n",
+                        )
+                    ) &&
+                    tlaText.contains("\\* automatically generated invariants\n\n\\* cfg Int") &&
+                    tlaText.contains("TypeOKInt == Int \\cup {") &&
+                    !tlaText.contains("TypeOKInt == Int \\cup Nat \\cup {") &&
+                    Regex("""TypeOKInt ==[^\n]+\n\nTypeOK ==""").containsMatchIn(tlaText),
+                "TypeOKInt should sit immediately above TypeOK under automatically generated invariants;\n$tlaText",
+            )
+            assertTrue(
+                tlaText.contains("currentTerm \\in [NodeSet -> TypeOKInt]"),
+                "TypeOK should type parametric Int vars as [NodeSet -> TypeOKInt];\n$tlaText",
+            )
+            val invLines = cfgText.lineSequence().filter { it.startsWith("INVARIANT ") }.toList()
+            assertTrue(
+                invLines.firstOrNull() == "INVARIANT TypeOK" &&
+                    invLines.contains("INVARIANT OneLeaderPerTerm"),
+                "cfg should list TypeOK first then OneLeaderPerTerm;\n$cfgText",
+            )
+            val invDef = tlaText.substringAfter("OneLeaderPerTerm ==").substringBefore("\n====")
+            assertTrue(
+                invDef.contains("\\A n1, n2 \\in NodeSet :") &&
+                    !invDef.contains("\\A n1 \\in NodeSet :") &&
+                    !invDef.contains("\\A n2 \\in NodeSet :"),
+                "consecutive \\A over NodeSet should combine;\n$invDef",
+            )
+            assertTrue(
+                tlaText.contains("\\* user-specified invariants\n\nOneLeaderPerTerm =="),
+                "user-specified comment should precede OneLeaderPerTerm;\n$tlaText",
+            )
+            assertTrue(
+                invDef.contains(
+                    "(state[n1] = \"Leader\" /\\ state[n2] = \"Leader\" /\\ currentTerm[n1] = currentTerm[n2]) => (n1 = n2)",
+                ),
+                "user-written parentheses around antecedent and consequent should be preserved;\n$invDef",
+            )
+            assertFalse(
+                invDef.contains("(\\A n1"),
+                "quantifiers should not be wrapped in outer parens;\n$invDef",
+            )
+        } finally {
+            File("InvLayout.tla").delete()
+            File("InvLayout.cfg").delete()
+        }
+    }
+
+    @Test
+    fun listIndexInvariantDoesNotApplyEmptySeqAtZero() {
+        assumeTlcPresent()
+        val work = Files.createTempDirectory("julay-spec-list-index-inv").toFile()
+        try {
+            val source = File("regression/input/spec/list-index-inv.jul")
+            assertTrue(source.exists(), "missing ${source.path}")
+            compileJulFile(source.toPath(), keepBuild = false)
+            val tla = File("ListIndexInv.tla")
+            val cfg = File("ListIndexInv.cfg")
+            assertTrue(tla.exists(), "expected ListIndexInv.tla")
+            val tlaText = tla.readText()
+            assertTrue(
+                tlaText.contains("i >= 1") &&
+                    tlaText.contains("Len(log[n1])") &&
+                    tlaText.contains("log[n1][i]"),
+                "SameLog should guard 1-based indices before list apply;\n${tlaText.substringAfter("SameLog").take(600)}",
+            )
+            tla.copyTo(File(work, "ListIndexInv.tla"), overwrite = true)
+            cfg.copyTo(File(work, "ListIndexInv.cfg"), overwrite = true)
+            tla.delete()
+            cfg.delete()
+            assertTlcCompletesWithoutEvalError(work, "ListIndexInv")
+        } finally {
+            work.deleteRecursively()
+            File("ListIndexInv.tla").delete()
+            File("ListIndexInv.cfg").delete()
         }
     }
 

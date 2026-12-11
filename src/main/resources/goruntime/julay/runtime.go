@@ -83,16 +83,24 @@ func WriteFile(path string, contents string) {
 	}
 }
 
+// Shared stdin scanner: a fresh bufio.Scanner per call would buffer ahead and
+// discard unread lines when the scanner is dropped (breaks multi-readln programs).
+var (
+	stdinMu      sync.Mutex
+	stdinScanner = bufio.NewScanner(os.Stdin)
+)
+
 // Readln reads one line from stdin (without trailing newline).
 func Readln() string {
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
+	stdinMu.Lock()
+	defer stdinMu.Unlock()
+	if !stdinScanner.Scan() {
+		if err := stdinScanner.Err(); err != nil {
 			panic(err)
 		}
 		return ""
 	}
-	return scanner.Text()
+	return stdinScanner.Text()
 }
 
 // DelayMillis sleeps for ms milliseconds (Julay delayMillis).

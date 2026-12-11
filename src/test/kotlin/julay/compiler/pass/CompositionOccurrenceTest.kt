@@ -83,12 +83,24 @@ class CompositionOccurrenceTest {
     }
 
     @Test
-    fun sameClassStaticOrdinaryIsComposeError() {
+    fun sameClassStaticOrdinaryOneToOneSyncs() {
         val left = listOf(offer("X", "w", static = true).copy(occurrenceId = "x1"))
         val right = listOf(offer("X", "w", static = true).copy(occurrenceId = "x2"))
         val (composed, errs) = composeAlphabets(left, right, "scope")
-        assertTrue(errs.any { it.toString().contains("Multiple occurrences of \"X\"") })
+        assertTrue(errs.isEmpty(), errs.toString())
         assertEquals(2, composed.size)
+        assertTrue(composed.all { it.compositionHidden && it.channelKey == "scope#w" }, composed.toString())
+    }
+
+    @Test
+    fun sameClassStaticOrdinaryAmbiguousIsComposeError() {
+        val left = listOf(
+            offer("X", "w", static = true).copy(occurrenceId = "x1"),
+            offer("X", "w", static = true).copy(occurrenceId = "x3"),
+        )
+        val right = listOf(offer("X", "w", static = true).copy(occurrenceId = "x2"))
+        val (composed, errs) = composeAlphabets(left, right, "scope")
+        assertTrue(errs.any { it.toString().contains("Multiple occurrences of \"X\"") })
         assertTrue(composed.none { it.compositionHidden })
     }
 

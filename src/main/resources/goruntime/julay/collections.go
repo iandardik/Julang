@@ -513,16 +513,18 @@ func (s Set[T]) Equals(other Set[T]) bool {
 	return true
 }
 
-// ToString formats like {a, b} (Julay style; order unspecified).
+// ToString formats like {a, b} (Julay style; elements sorted by KeyOf for stability).
 func (s Set[T]) ToString() string {
+	elems := s.Elements()
+	sort.Slice(elems, func(i, j int) bool {
+		return KeyOf(elems[i]) < KeyOf(elems[j])
+	})
 	var b strings.Builder
 	b.WriteByte('{')
-	first := true
-	for _, v := range s.m {
-		if !first {
+	for i, v := range elems {
+		if i > 0 {
 			b.WriteString(", ")
 		}
-		first = false
 		b.WriteString(ToStringOf(v))
 	}
 	b.WriteByte('}')

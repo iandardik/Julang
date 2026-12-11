@@ -1,0 +1,56 @@
+import julay.funlib.exitProgram
+
+type Point {
+    x : Int
+    y : Int
+}
+
+type Line {
+    start : Point
+    end : Point
+}
+
+static proc Worker {
+    var segment : Line
+    var steps : Int
+
+    constructor initially(args : List<String>) {
+        transit:
+            steps := 0
+            segment := Line {
+                start := Point { x := 0, y := 0 },
+                end := Point { x := 0, y := 0 }
+            }
+    }
+
+    internal transition patchStart(newLine : Line) {
+        guard:
+            & steps = 0
+            & newLine.start.x = 7
+            & newLine.start.y = 8
+        transit:
+            segment.start.x := newLine.start.x
+            segment.start.y := newLine.start.y
+            steps := 1
+    }
+
+    internal transition confirm(newLine : Line) {
+        guard:
+            & steps = 1
+            & segment.start.x = newLine.start.x
+            & segment.start.y = newLine.start.y
+        transit:
+            steps := 2
+    }
+
+    internal transition exitSystem() {
+        guard:
+            steps = 2
+        after:
+            exitProgram(0)
+    }
+}
+
+proc NestedPartialFieldTest := Worker
+
+compile NestedPartialFieldTest

@@ -69,9 +69,12 @@ fun String.toGoObjFieldIdent(): String {
     return if (exported in GO_OBJ_RESERVED_METHOD_NAMES) "${exported}_" else exported
 }
 
-/** Go local for an action arg, unique per action within one `run()` (shared switch scope). */
+/**
+ * Go local for an action arg, unique per action within one `run()` (shared switch scope).
+ * Prefixed with `arg_` so locals never shadow generated message types like `msg_handoff`.
+ */
 fun actionScopedGoIdent(arg: String, actionSafe: String): String =
-    "${arg.toGoSafeIdent()}_$actionSafe"
+    "arg_${arg.toGoSafeIdent()}_$actionSafe"
 
 private val GO_OBJ_RESERVED_METHOD_NAMES = setOf("Key", "ToString", "String")
 
@@ -418,14 +421,13 @@ private fun FieldAccessExprNode.fieldAccessToGo(ctx: GoEmitCtx): String {
         baseSymbol in ctx.stateVars -> "${ctx.procRecv}.$baseSymbol"
         else -> baseSymbol.toGoSafeIdent()
     }
-    if (fieldPath.size == 1 && fieldPath[0] in setOf("length", "keys")) {
-        return when (fieldPath[0]) {
-            "length" -> "($base).Len()"
-            "keys" -> "($base).Keys()"
-            else -> error("unreachable")
+    return fieldPath.fold(base) { acc, seg ->
+        when (seg) {
+            "length" -> "($acc).Len()"
+            "keys" -> "($acc).Keys()"
+            else -> "($acc).${seg.toGoObjFieldIdent()}"
         }
     }
-    return fieldPath.fold(base) { acc, seg -> "($acc).${seg.toGoObjFieldIdent()}" }
 }
 
 private fun MemberAccessExprNode.memberAccessToGo(ctx: GoEmitCtx): String {
@@ -450,6 +452,9 @@ private fun FieldAccessOnExprNode.fieldAccessOnExprToGo(ctx: GoEmitCtx): String 
 
 private fun FunCallExprNode.funCallToGo(ctx: GoEmitCtx): String {
     resolvedBuiltinOrNull()?.let { builtin ->
+        if (builtin.name == "map") {
+            return freestandingMapToGo(ctx)
+        }
         val argStrs = callArgs().map { it.toGoString(ctx) }
         return goBuiltinCall(builtin.name, argStrs, callArgs(), ctx)
     }
@@ -463,6 +468,43 @@ private fun FunCallExprNode.funCallToGo(ctx: GoEmitCtx): String {
         return inlined.toGoString(ctx)
     }
     throw RuntimeException("Function call \"${callName()}\" not resolved at ${programLocation()}")
+}
+
+/** Freestanding `map(xs, f)` / `map(xs, x -> …)` using TypePass-resolved named-fun metadata. */
+private fun FunCallExprNode.freestandingMapToGo(ctx: GoEmitCtx): String {
+    val args = callArgs()
+    if (args.size != 2) {
+        throw RuntimeException("map expects 2 arguments at ${programLocation()}")
+    }
+    val base = args[0].toGoString(ctx)
+    val param = namedFunParamNameOrNull()
+        ?: throw RuntimeException("map HOF param not resolved at ${programLocation()}")
+    val body = namedFunBodyOrNull()
+        ?: throw RuntimeException("map HOF body not resolved at ${programLocation()}")
+    val elemTy = (namedFunElemTypeOrNull() ?: try {
+        when (val t = args[0].getType()) {
+            is ListType -> t.elementType
+            is SetType -> t.elementType
+            else -> null
+        }
+    } catch (_: RuntimeException) {
+        null
+    })?.toGoTypeString() ?: "any"
+    val retTy = try {
+        when (val t = getType()) {
+            is ListType -> t.elementType.toGoTypeString()
+            is SetType -> t.elementType.toGoTypeString()
+            else -> "any"
+        }
+    } catch (_: RuntimeException) {
+        "any"
+    }
+    val bodyStr = body.toGoString(ctx.withLet(param, param))
+    return when (args[0].getType()) {
+        is ListType -> "julay.MapList($base, func($param $elemTy) $retTy { return $bodyStr })"
+        is SetType -> "julay.MapSet($base, func($param $elemTy) $retTy { return $bodyStr })"
+        else -> throw RuntimeException("map expected List or Set at ${programLocation()}")
+    }
 }
 
 private fun MethodCallExprNode.methodCallToGo(ctx: GoEmitCtx): String {

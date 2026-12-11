@@ -7,15 +7,37 @@ import julay.compiler.ast.BinaryOpExprNode
 import julay.compiler.ast.CallStmtNode
 import julay.compiler.ast.ErrorArmNode
 import julay.compiler.ast.ExprNode
+import julay.compiler.ast.FieldAccessExprNode
+import julay.compiler.ast.FieldAccessOnExprNode
+import julay.compiler.ast.FunCallExprNode
+import julay.compiler.ast.IfElseExprNode
+import julay.compiler.ast.IndexExprNode
+import julay.compiler.ast.LambdaExprNode
+import julay.compiler.ast.LetExprNode
+import julay.compiler.ast.ListLiteralExprNode
+import julay.compiler.ast.LiteralValueExprNode
+import julay.compiler.ast.MapLiteralExprNode
+import julay.compiler.ast.MemberAccessExprNode
+import julay.compiler.ast.MethodCallExprNode
+import julay.compiler.ast.ObjClassLiteralExprNode
 import julay.compiler.ast.ParenExprNode
+import julay.compiler.ast.QuantifiedExprNode
 import julay.compiler.ast.RootNode
+import julay.compiler.ast.SetLiteralExprNode
 import julay.compiler.ast.SymbolValueExprNode
+import julay.compiler.ast.ThisAccessExprNode
+import julay.compiler.ast.UnaryOpExprNode
+import julay.compiler.ast.WhenArm
+import julay.compiler.ast.WhenExprNode
 import julay.compiler.ast.exprReferencesSymbol
 import julay.compiler.ast.substituteExpr
+import julay.compiler.ast.unwrapEmptyStringConcat
 import julay.compiler.decl.ActionDecl
 import julay.compiler.decl.ProcClassDecl
 import julay.compiler.decl.ProcDecl
 import julay.compiler.decl.TransitUpdate
+import julay.program.type.ObjClassType
+import julay.program.type.boolType
 import java.util.IdentityHashMap
 
 /**
@@ -203,7 +225,7 @@ private fun deduceLocalGroup(
         if (missing.isNotEmpty()) {
             errors += OneLocCompileError(
                 p.loc,
-                "Local action \"$actionName\" on \"${p.className}\" does not bind argument \"${missing.first()}\"",
+                "Internal action \"$actionName\" on \"${p.className}\" does not bind argument \"${missing.first()}\"",
             )
         } else {
             directions += ActionChannelDirection(
@@ -443,6 +465,8 @@ data class BoundArgAnalysis(
  * (e.g. received message fields when analyzing a receiver).
  *
  * Equality (`=` / `<=>`) wins over membership (`in`) when both are present.
+ * Object args may also become equality-bound via field-path equations
+ * (`arg.x = …`) when every used projection (or every field of the type) is covered.
  */
 fun computeBoundArgs(
     decl: ActionDecl,
@@ -457,32 +481,85 @@ fun computeBoundArgs(
     val membershipBound = linkedSetOf<String>()
     val bindingConjuncts = IdentityHashMap<ExprNode, Boolean>()
     val conflicted = mutableSetOf<String>()
+    /** arg → field path → RHS (after let subst). */
+    val fieldBindings = linkedMapOf<String, LinkedHashMap<List<String>, ExprNode>>()
 
     fun currentlyBound(): Set<String> = equalityBound + membershipBound + availableFromOther
+
+    fun promoteFieldBoundArgs(): Boolean {
+        var promoted = false
+        for (arg in argNames) {
+            if (arg in equalityBound || arg in membershipBound || arg in availableFromOther) continue
+            val paths = fieldBindings[arg] ?: continue
+            if (paths.isEmpty()) continue
+            if (objectArgBoundByFieldPaths(decl, arg, paths, bindingConjuncts)) {
+                equalityBound += arg
+                promoted = true
+            }
+        }
+        return promoted
+    }
 
     var steps = 0
     var changed = true
     while (changed && steps++ < 64) {
         changed = false
-        // Pass 1: equality / iff.
+        // Pass 1: equality / iff (whole-arg or field-path).
         for (c in conjuncts) {
             if (bindingConjuncts.containsKey(c.expr)) continue
             val det = matchEqualityBind(c.expr, argNames, currentlyBound(), conflicted) ?: continue
-            val (arg, raw) = det
-            val rhs = substLetEnvLocal(raw, c.letEnv)
-            if (!rhsOnlyUsesAllowed(rhs, argNames, currentlyBound() - setOf(arg) + availableFromOther)) {
-                continue
+            when (det) {
+                is EqualityBindMatch.Whole -> {
+                    val rhs = substLetEnvLocal(det.rhs, c.letEnv)
+                    if (!rhsOnlyUsesAllowed(rhs, argNames, currentlyBound() - setOf(det.arg) + availableFromOther)) {
+                        continue
+                    }
+                    if (det.arg in conflicted) continue
+                    if (det.arg in membershipBound) {
+                        // Equality wins: upgrade membership to equality; keep membership conjunct as a check.
+                        membershipBound -= det.arg
+                    }
+                    if (det.arg !in equalityBound) {
+                        equalityBound += det.arg
+                        changed = true
+                    }
+                    bindingConjuncts[c.expr] = true
+                }
+                is EqualityBindMatch.Field -> {
+                    val rhs = substLetEnvLocal(det.rhs, c.letEnv)
+                    if (!rhsOnlyUsesAllowed(rhs, argNames, currentlyBound() - setOf(det.arg) + availableFromOther)) {
+                        continue
+                    }
+                    if (det.arg in conflicted) continue
+                    val byPath = fieldBindings.getOrPut(det.arg) { linkedMapOf() }
+                    if (det.path !in byPath) {
+                        byPath[det.path] = rhs
+                        changed = true
+                    }
+                    bindingConjuncts[c.expr] = true
+                }
             }
-            if (arg in conflicted) continue
-            if (arg in membershipBound) {
-                // Equality wins: upgrade membership to equality; keep membership conjunct as a check.
-                membershipBound -= arg
-            }
-            if (arg !in equalityBound) {
+        }
+        if (promoteFieldBoundArgs()) changed = true
+        // Pass 1b: equality bound on every branch of `|` / `if` (e.g. DB's val in readln/kv).
+        // Branch *values* must not mention unbound args. Branch *conditions* may mention
+        // sibling args only when those args are already bound / available from the peer
+        // (otherwise this side cannot materialize the case alone — peer must send them).
+        for (c in conjuncts) {
+            if (bindingConjuncts.containsKey(c.expr)) continue
+            val candidates = argNames - equalityBound - membershipBound - availableFromOther - conflicted
+            val allowed = currentlyBound() - candidates + availableFromOther
+            for (arg in candidates) {
+                val rhs = matchCaseOrIfEquality(c.expr, arg, argNames, allowed) ?: continue
+                val subst = substLetEnvLocal(rhs, c.letEnv)
+                if (!rhsOnlyUsesAllowed(subst, argNames, currentlyBound() - setOf(arg) + availableFromOther)) {
+                    continue
+                }
                 equalityBound += arg
+                bindingConjuncts[c.expr] = true
                 changed = true
+                break
             }
-            bindingConjuncts[c.expr] = true
         }
         // Pass 2: membership for still-unbound args (not already known from the peer).
         for (c in conjuncts) {
@@ -509,20 +586,42 @@ fun computeBoundArgs(
     )
 }
 
+private sealed class EqualityBindMatch {
+    data class Whole(val arg: String, val rhs: ExprNode) : EqualityBindMatch()
+    data class Field(val arg: String, val path: List<String>, val rhs: ExprNode) : EqualityBindMatch()
+}
+
 private fun matchEqualityBind(
     conjunct: ExprNode,
     argNames: Set<String>,
     alreadyBound: Set<String>,
     conflicted: Set<String>,
-): Pair<String, ExprNode>? {
+): EqualityBindMatch? {
     val e = unwrapParenLocal(conjunct)
-    fun oneSide(argSide: ExprNode, other: ExprNode): Pair<String, ExprNode>? {
-        val a = (argSide as? SymbolValueExprNode)?.symbol ?: return null
+    fun oneSide(argSide: ExprNode, other: ExprNode): EqualityBindMatch? {
+        val side = unwrapEmptyStringConcat(argSide)
+        val a: String
+        val path: List<String>?
+        when (side) {
+            is SymbolValueExprNode -> {
+                a = side.symbol
+                path = null
+            }
+            is FieldAccessExprNode -> {
+                a = side.baseSymbol
+                path = side.fieldPath
+            }
+            else -> return null
+        }
         if (a !in argNames || a in conflicted) return null
         if (exprReferencesSymbol(other, a)) return null
         val unbound = argNames.filter { it != a && it !in alreadyBound }
         if (unbound.any { exprReferencesSymbol(other, it) }) return null
-        return a to other
+        return if (path == null) {
+            EqualityBindMatch.Whole(a, other)
+        } else {
+            EqualityBindMatch.Field(a, path, other)
+        }
     }
     if (e is BinaryOpExprNode && e.op() == "<=>") {
         val lhs = unwrapParenLocal(e.lhsOperand())
@@ -539,6 +638,274 @@ private fun matchEqualityBind(
     val lhs = unwrapParenLocal(e.lhsOperand())
     val rhs = unwrapParenLocal(e.rhsOperand())
     return oneSide(lhs, rhs) ?: oneSide(rhs, lhs)
+}
+
+/**
+ * [arg] is equality-bound when every arm of a top-level `|` / `if` determines it
+ * (same idea as TLA [matchCaseDetermined]). Returns a synthesized if-else RHS.
+ */
+internal fun matchCaseOrIfEquality(
+    conjunct: ExprNode,
+    arg: String,
+    argNames: Set<String>,
+    allowedOtherArgs: Set<String>,
+): ExprNode? {
+    val e = unwrapBoolUnaryLocal(unwrapParenLocal(conjunct))
+    return when {
+        e is IfElseExprNode -> {
+            if (exprReferencesSymbol(e.condExpr(), arg)) return null
+            val thenV = branchEqualityValue(e.thenExpr(), arg, argNames, allowedOtherArgs) ?: return null
+            val elseV = branchEqualityValue(e.elseExpr(), arg, argNames, allowedOtherArgs) ?: return null
+            IfElseExprNode(e.condExpr(), thenV, elseV, e.programLocation())
+        }
+        e is BinaryOpExprNode && e.op() == "|" -> {
+            val leaves = orLeavesLocal(e)
+            if (leaves.size < 2) return null
+            val arms = leaves.map { branchEqualityArm(it, arg, argNames, allowedOtherArgs) ?: return null }
+            val conds = arms.map { it.cond }
+            if (conds.any { exprReferencesSymbol(it, arg) }) return null
+            if (arms.any { exprReferencesSymbol(it.value, arg) }) return null
+            if (conds.dropLast(1).distinctBy { it.toString() }.size != conds.dropLast(1).size) return null
+            var expr = arms.last().value
+            val loc = e.programLocation()
+            for (i in arms.size - 2 downTo 0) {
+                expr = IfElseExprNode(conds[i], arms[i].value, expr, loc)
+            }
+            expr
+        }
+        else -> null
+    }
+}
+
+private data class CaseEqArm(val cond: ExprNode, val value: ExprNode)
+
+/** Value that binds [arg] on a `|` / `if` branch (possibly nested). */
+private fun branchEqualityValue(
+    branch: ExprNode,
+    arg: String,
+    argNames: Set<String>,
+    allowedOtherArgs: Set<String>,
+): ExprNode? =
+    branchEqualityArm(branch, arg, argNames, allowedOtherArgs)?.value
+        ?: matchCaseOrIfEquality(branch, arg, argNames, allowedOtherArgs)
+
+private fun branchEqualityArm(
+    branch: ExprNode,
+    arg: String,
+    argNames: Set<String>,
+    allowedOtherArgs: Set<String>,
+): CaseEqArm? {
+    val e = unwrapBoolUnaryLocal(unwrapParenLocal(branch))
+    // Nested disjunction / if as the whole branch.
+    matchCaseOrIfEquality(e, arg, argNames, allowedOtherArgs)?.let { value ->
+        return CaseEqArm(
+            cond = LiteralValueExprNode("true", boolType, e.programLocation()),
+            value = value,
+        )
+    }
+    val conjuncts = andLeavesLocal(e)
+    var value: ExprNode? = null
+    val residual = mutableListOf<ExprNode>()
+    for (c in conjuncts) {
+        val det = matchEqualityBind(c, setOf(arg), allowedOtherArgs, emptySet())
+        if (det is EqualityBindMatch.Whole && det.arg == arg) {
+            if (value != null) return null
+            if (!rhsOnlyUsesAllowed(det.rhs, argNames, allowedOtherArgs)) return null
+            if (exprReferencesSymbol(det.rhs, arg)) return null
+            value = det.rhs
+        } else {
+            residual += c
+        }
+    }
+    val v = value ?: return null
+    val cond = when {
+        residual.isEmpty() -> LiteralValueExprNode("true", boolType, e.programLocation())
+        residual.size == 1 -> residual.single()
+        else -> residual.reduce { l, r -> BinaryOpExprNode("&", l, r, e.programLocation()) }
+    }
+    return CaseEqArm(cond, v)
+}
+
+private fun unwrapBoolUnaryLocal(expr: ExprNode): ExprNode {
+    val e = unwrapParenLocal(expr)
+    return if (e is UnaryOpExprNode && (e.op() == "&" || e.op() == "|")) {
+        unwrapBoolUnaryLocal(e.operand())
+    } else {
+        e
+    }
+}
+
+private fun andLeavesLocal(expr: ExprNode): List<ExprNode> {
+    val e = unwrapBoolUnaryLocal(unwrapParenLocal(expr))
+    return if (e is BinaryOpExprNode && e.op() == "&" && !isDesugaredIff(e)) {
+        andLeavesLocal(e.lhsOperand()) + andLeavesLocal(e.rhsOperand())
+    } else {
+        listOf(e)
+    }
+}
+
+private fun orLeavesLocal(expr: ExprNode): List<ExprNode> {
+    val e = unwrapBoolUnaryLocal(unwrapParenLocal(expr))
+    return if (e is BinaryOpExprNode && e.op() == "|") {
+        orLeavesLocal(e.lhsOperand()) + orLeavesLocal(e.rhsOperand())
+    } else {
+        listOf(e)
+    }
+}
+
+/**
+ * Object [arg] is equality-bound from field equations when either every field of its
+ * [ObjClassType] is covered, or every projection of [arg] read in the action (outside
+ * binding conjuncts) is covered. Unused fields may be zero-filled when materializing.
+ */
+private fun objectArgBoundByFieldPaths(
+    decl: ActionDecl,
+    arg: String,
+    fieldBindings: Map<List<String>, ExprNode>,
+    skip: IdentityHashMap<ExprNode, Boolean>,
+): Boolean {
+    val ty = decl.action.args.firstOrNull { it.name == arg }?.type as? ObjClassType ?: return false
+    if (allObjFieldsBound(ty, fieldBindings)) return true
+    val (bareUse, usedPaths) = collectArgProjections(decl, arg, skip)
+    if (bareUse) return allObjFieldsBound(ty, fieldBindings)
+    if (usedPaths.isEmpty()) return true
+    val boundPaths = fieldBindings.keys
+    return usedPaths.all { used -> fieldPathCovered(used, boundPaths) }
+}
+
+private fun allObjFieldsBound(
+    ty: ObjClassType,
+    bindings: Map<List<String>, ExprNode>,
+    prefix: List<String> = emptyList(),
+): Boolean =
+    ty.fields.all { f ->
+        val path = prefix + f.name
+        when {
+            bindings.containsKey(path) -> true
+            f.type is ObjClassType -> allObjFieldsBound(f.type, bindings, path)
+            else -> false
+        }
+    }
+
+/** Bound path [b] covers use [used] when [b] is a prefix of [used] (including equal). */
+private fun fieldPathCovered(used: List<String>, boundPaths: Set<List<String>>): Boolean =
+    boundPaths.any { b -> b.size <= used.size && used.take(b.size) == b }
+
+/**
+ * Projections of [arg] read in residual guards / body. [bareUse] is true when the whole
+ * arg symbol appears (not only as a field-access base).
+ */
+private fun collectArgProjections(
+    decl: ActionDecl,
+    arg: String,
+    skip: IdentityHashMap<ExprNode, Boolean>,
+): Pair<Boolean, Set<List<String>>> {
+    var bareUse = false
+    val paths = linkedSetOf<List<String>>()
+
+    fun walk(expr: ExprNode) {
+        when (expr) {
+            is SymbolValueExprNode -> if (expr.symbol == arg) bareUse = true
+            is FieldAccessExprNode -> if (expr.baseSymbol == arg) paths += expr.fieldPath
+            is FieldAccessOnExprNode -> {
+                val base = unwrapParenLocal(expr.baseExpr)
+                if (base is SymbolValueExprNode && base.symbol == arg) {
+                    paths += expr.fieldPath
+                } else {
+                    walk(expr.baseExpr)
+                }
+            }
+            is MemberAccessExprNode -> {
+                val base = unwrapParenLocal(expr.baseExpr)
+                if (base is SymbolValueExprNode && base.symbol == arg) {
+                    paths += listOf(expr.fieldName)
+                } else {
+                    walk(expr.baseExpr)
+                }
+            }
+            is UnaryOpExprNode -> walk(expr.operand())
+            is ParenExprNode -> walk(expr.innerExpr())
+            is BinaryOpExprNode -> {
+                walk(expr.lhsOperand())
+                walk(expr.rhsOperand())
+            }
+            is IfElseExprNode -> {
+                walk(expr.condExpr())
+                walk(expr.thenExpr())
+                walk(expr.elseExpr())
+            }
+            is LetExprNode -> {
+                walk(expr.letInitExpr())
+                if (expr.letName() != arg) walk(expr.bodyExpr())
+            }
+            is WhenExprNode -> {
+                expr.subjectExpr()?.let { walk(it) }
+                expr.arms().forEach { arm ->
+                    when (arm) {
+                        is WhenArm.Subject -> walk(arm.expr)
+                        is WhenArm.Guard -> {
+                            walk(arm.cond)
+                            walk(arm.expr)
+                        }
+                        is WhenArm.Else -> walk(arm.expr)
+                    }
+                }
+            }
+            is LiteralValueExprNode, is ThisAccessExprNode -> Unit
+            is ObjClassLiteralExprNode -> expr.fieldEntries.forEach { walk(it.second) }
+            is ListLiteralExprNode -> expr.elements.forEach { walk(it) }
+            is SetLiteralExprNode -> expr.elements.forEach { walk(it) }
+            is MapLiteralExprNode -> expr.entries.forEach { walk(it) }
+            is IndexExprNode -> {
+                walk(expr.base)
+                walk(expr.index)
+            }
+            is FunCallExprNode -> expr.callArgs().forEach { walk(it) }
+            is MethodCallExprNode -> {
+                walk(expr.baseExpr)
+                expr.args.forEach { walk(it) }
+                expr.hofBodyOrNull()?.let { walk(it) }
+            }
+            is LambdaExprNode -> if (!expr.params.contains(arg)) walk(expr.body)
+            is QuantifiedExprNode -> if (expr.binderName() != arg) walk(expr.quantifiedBody())
+            else -> {
+                // Fallback: treat any other reference as a bare use of the arg.
+                if (exprReferencesSymbol(expr, arg)) bareUse = true
+            }
+        }
+    }
+
+    fun walkUpdate(update: TransitUpdate) {
+        when (update) {
+            is TransitUpdate.Assign -> walk(update.expr)
+            is TransitUpdate.IndexPut -> {
+                walk(update.index)
+                walk(update.value)
+            }
+            is TransitUpdate.Let -> walk(update.init)
+            is TransitUpdate.If -> {
+                walk(update.cond)
+                update.thenUpdates.forEach { walkUpdate(it) }
+                update.elseUpdates.forEach { walkUpdate(it) }
+            }
+        }
+    }
+
+    for (g in decl.guards) {
+        for (c in collectGuardConjuncts(g)) {
+            if (skip.containsKey(c.expr) || skip.containsKey(unwrapParenLocal(c.expr))) continue
+            walk(c.expr)
+        }
+    }
+    decl.actionLets.forEach { walk(it.init) }
+    decl.befores.forEach { call -> call.callArgs().forEach { walk(it) } }
+    decl.afters.forEach { call -> call.callArgs().forEach { walk(it) } }
+    decl.errors.forEach { arm ->
+        walk(arm.condExpr())
+        walk(arm.msgExpr())
+    }
+    decl.transits.forEach { walkUpdate(it) }
+    return bareUse to paths
 }
 
 private fun matchMembershipBind(

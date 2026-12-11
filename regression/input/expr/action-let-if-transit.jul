@@ -1,0 +1,50 @@
+import julay.funlib.exitProgram
+import julay.funlib.println
+
+static proc S {
+    var x : Int
+    var y : Int
+    var print : Boolean
+    var donePrinted : Boolean
+
+    constructor initially(args : List<String>) {
+        transit:
+            x := 0
+            y := 0
+            print := false
+            donePrinted := false
+    }
+
+    internal transition step() {
+        let bump : Boolean := x = 0
+        guard:
+            ~print & ~donePrinted & bump
+        transit:
+            if (bump) {
+                x := 1
+                y := 2
+            }
+            print := true
+    }
+
+    internal transition println(msg : String) {
+        guard:
+            print & ~donePrinted & (msg = x + "," + y)
+        transit:
+            print := false
+            donePrinted := true
+        after:
+            println(msg)
+    }
+
+    internal transition exitSystem() {
+        guard:
+            donePrinted & ~print
+        after:
+            exitProgram(0)
+    }
+}
+
+proc P := S
+
+compile P
