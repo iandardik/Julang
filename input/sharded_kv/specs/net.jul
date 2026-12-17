@@ -25,11 +25,10 @@ static spec OwnershipReqs {
 
     constructor initially(args : List<String>) {}
 
-    transition broadcastOwnershipToPeer(peer : Node, key : Key, myInfo : Node) also (n : Node) {
-        guard: myInfo = n
+    transition broadcastOwnershipToPeer(peer : Node, key : Key, myInfo : Node) {
         transit:
             ownershipReqs := ownershipReqs + setOf(OwnershipReq {
-                src := n,
+                src := myInfo,
                 dest := peer,
                 k := key,
                 from := myInfo
