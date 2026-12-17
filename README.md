@@ -6,7 +6,7 @@ This repository hosts the Julay language, its compiler (`julayc`), and examples.
 
 ## What is Julay?
 
-A Julay program is a **sequence of actions**. Processes (**procs**) engage with actions by **constructing** or **transitioning** on them. Every program begins with the `initially` action; after that, execution continues through user-defined actions.
+A Julay program run is a **sequence of actions**. Processes (**procs**) engage with actions by **constructing** or **transitioning** on them. Every program begins with the `initially` action; after that, execution continues through user-defined actions.
 
 Peers coordinate by **synchronizing on shared actions**—not by sharing memory. Processes do not share resources; a process may act as an **interface** to a resource, and values exchanged in a sync are always **by copy**, never by reference. See the [language guide](docs/language/README.md) for the full model.
 
